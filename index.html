@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1E2A4A">
+  <meta name="description" content="A cozy 3D inn where every guest catches your smile, your blinks and your breath.">
+  <title>Copycat Inn</title>
+  <link rel="icon" href="/src/ui/icon.svg" type="image/svg+xml">
+</head>
+<body>
+  <canvas id="world" aria-label="The inn, cut open like a dollhouse"></canvas>
+  <div id="ui"></div>
+  <div id="loading" role="status">
+    <h1>Lighting the lanterns</h1>
+    <div class="thread light"></div>
+    <p>The guests are almost here.</p>
+    <button type="button" class="felt berry" hidden>Reload</button>
+  </div>
+  <noscript>Copycat Inn needs JavaScript.</noscript>
+  <script type="module" src="/src/app/main.ts"></script>
+</body>
+</html>

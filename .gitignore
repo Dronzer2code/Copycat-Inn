@@ -1,0 +1,15 @@
+.env
+.env.*
+.env.txt
+node_modules/
+dist/
+dist-electron/
+release/
+.tools/
+test-results/
+qa/
+*.log
+__pycache__/
+*.pyc
+# Third-party agent skills, used while building only
+.agents/

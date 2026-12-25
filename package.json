@@ -1,0 +1,39 @@
+{
+  "name": "copycat-inn",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A cozy 3D inn where every guest catches your smile, your blinks and your breath. Built with the Presage SmartSpectra SDK.",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "vite build",
+    "start": "vite build && node server/main.ts --open",
+    "serve": "node server/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "vite build && playwright test",
+    "perf": "node scripts/perf.mjs",
+    "assets:check": "node scripts/check-assets.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/fredoka": "5.3.1",
+    "@smartspectra/node-sdk": "3.5.0",
+    "three": "0.188.0",
+    "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "@playwright/test": "1.66.1",
+    "@types/node": "26.6.12",
+    "@types/three": "0.188.0",
+    "@types/ws": "8.18.2",
+    "esbuild": "0.28.2",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}
