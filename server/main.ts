@@ -50,4 +50,5 @@ async function serve(): Promise<void> {
   }
   onShutdown(() => app.close());
   process.send?.('ready');
+  setInterval(() => process.send?.('alive'), 1000).unref();
 }

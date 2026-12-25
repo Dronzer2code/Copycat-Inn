@@ -45,6 +45,8 @@ type Active =
 class Hub implements CopycatSignalHub {
   failure: FailureReason | null = null;
   frames: FrameStats | null = null;
+  dim = false;
+  gain = 1;
   private active: Active = { kind: 'none' };
   private idle: SignalState = idleState();
   private link: Link | null = null;
@@ -94,6 +96,7 @@ class Hub implements CopycatSignalHub {
       opened: () => { timer = setTimeout(() => failed(new SignalError('network')), START_LIMIT_MS); },
       picture: () => { picture = true; progress(); },
       frames: (stats) => { if (current()) this.frames = stats; },
+      light: ({ dim, gain }) => { if (current()) { this.dim = dim; this.gain = gain; } },
       message: (message) => {
         if (!current()) return;
         this.tap?.(message);
@@ -161,6 +164,8 @@ class Hub implements CopycatSignalHub {
   }
 
   private closeActive(): void {
+    this.dim = false;
+    this.gain = 1;
     const a = this.active;
     if (a.kind === 'paw') a.unbind();
     else if (a.kind !== 'none') a.pipeline.dispose();

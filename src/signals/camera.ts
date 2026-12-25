@@ -1,14 +1,16 @@
 /** Opens the camera and its worker. Frames stay in the worker; this thread only sees small messages. */
 import type { CameraFailure, CameraMessage, Health } from '../shared/contracts.ts';
-import type { FrameHeight, FromWorker, ToWorker } from './worker-protocol.ts';
+import { isDim, shortExposure, SLOW_FPS } from './light.ts';
+import type { FromWorker, ToWorker } from './worker-protocol.ts';
 
 /**
  * Reasons the shared contract does not have yet. `denied`: the player refused the browser's camera prompt.
  * `no-picture`: a camera was opened, but it stopped or stayed silent before its first frame.
  * `browser`: this browser has no MediaStreamTrackProcessor to read frames with.
+ * `slow-camera`: the camera itself delivers too few pictures a second, nearly always because of dim light.
  * `unsupported`: the SDK has no native build that loads on this computer.
  */
-export type FailureReason = CameraFailure | 'denied' | 'no-picture' | 'browser' | 'unsupported';
+export type FailureReason = CameraFailure | 'denied' | 'no-picture' | 'slow-camera' | 'browser' | 'unsupported';
 
 export class SignalError extends Error {
   readonly reason: FailureReason;
@@ -30,19 +32,19 @@ export interface CameraEvents {
   /** The camera really delivers frames. Before this, an open camera proves nothing. */
   picture(): void;
   frames(stats: { fps: number; width: number; height: number }): void;
+  /** Whether the player needs more light, and how much the picture is being brightened. Repeated about once a second. */
+  light?(light: { dim: boolean; gain: number }): void;
   message(message: CameraMessage): void;
   /** Once, when the camera or the connection ends without being asked to. */
   failed(error: SignalError): void;
 }
 
-/** 1280x720 first, 640x480 if the camera refuses, then whatever it has. */
-const VIDEO_CHOICES: readonly MediaTrackConstraints[] = [
-  { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: 'user' },
-  { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
-  {},
-];
-
-const WIDTH_FOR: Readonly<Record<FrameHeight, number>> = { 720: 1280, 540: 960, 480: 848 };
+/**
+ * 640x480 straight from the camera. At 1280x720 a laptop could pass on only 12 to 20 pictures a second next to the game,
+ * and the SDK gives up below 20; at this size it is a steady 30 (measured 2026-12-25).
+ */
+const VIDEO: MediaTrackConstraints = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 }, facingMode: 'user' };
+const VIDEO_CHOICES: readonly MediaTrackConstraints[] = [VIDEO, {}];
 
 const FIRST_PICTURE_MS = 10_000;
 /**
@@ -99,7 +101,11 @@ export class CameraLink {
   private lockTimer: ReturnType<typeof setTimeout> | undefined;
   private locked = false;
   private light: MediaTrackConstraintSet[] = [];
-  private size: MediaTrackConstraints = VIDEO_CHOICES[0]!;
+  /** Held to a short exposure so that a dim room cannot slow the camera down. */
+  private short: MediaTrackConstraintSet | null = null;
+  private slowSeconds = 0;
+  private cameraFps = 30;
+  private dim = false;
 
   /** Throws SignalError. The backend is checked first, so a missing key never causes a camera prompt. */
   static async open(events: CameraEvents): Promise<CameraLink> {
@@ -146,13 +152,12 @@ export class CameraLink {
       return this.events.picture();
     }
     if (data.type === 'frames') return this.events.frames(data);
+    if (data.type === 'light') return this.watchSpeed(data.cameraFps, data.luma, data.gain);
     if (data.type === 'unreadable') return this.fail('unknown');
-    if (data.type === 'shrink') {
-      this.size = { width: { ideal: WIDTH_FOR[data.height] }, height: { ideal: data.height }, frameRate: { ideal: 30 } };
-      return this.constrain();
-    }
     const { message } = data;
-    if (message.type === 'failure') return this.fail(message.reason, message.retryable);
+    if (message.type === 'failure') {
+      return this.fail(message.reason === 'low-fps' && this.cameraFps < SLOW_FPS ? 'slow-camera' : message.reason, message.retryable);
+    }
     if (message.type === 'validation') this.watchLight(message.code);
     this.events.message(message);
   }
@@ -162,6 +167,8 @@ export class CameraLink {
    * own browser binding does. If the light changes for the worse it goes back to automatic.
    */
   private watchLight(code: number): void {
+    // A short exposure is already fixed, and going back to automatic would slow the camera down again.
+    if (this.short) return;
     if (code === 5 || code === 6) {
       clearTimeout(this.lockTimer);
       this.lockTimer = undefined;
@@ -169,6 +176,27 @@ export class CameraLink {
     } else if (code === 0 && !this.locked) {
       this.lockTimer ??= setTimeout(() => { if (!this.closed) this.setExposure('manual'); }, 2500);
     }
+  }
+
+  private watchSpeed(cameraFps: number, luma: number | null, gain: number): void {
+    this.cameraFps = cameraFps;
+    this.slowSeconds = cameraFps < SLOW_FPS ? this.slowSeconds + 1 : 0;
+    if (this.short && luma !== null && luma > 200) {
+      // Somebody opened the curtains.
+      this.short = null;
+      this.setExposure('continuous');
+      this.post({ type: 'exposure', state: 'auto' });
+    } else if (!this.short && this.slowSeconds === 3) {
+      this.short = shortExposure((this.track.getCapabilities?.() ?? {}) as Record<string, unknown>);
+      this.post({ type: 'exposure', state: this.short ? 'short' : 'no control' });
+      if (this.short) {
+        clearTimeout(this.lockTimer);
+        this.light = [this.short];
+        this.constrain();
+      }
+    }
+    this.dim = isDim(this.dim, cameraFps, luma);
+    this.events.light?.({ dim: this.dim, gain });
   }
 
   private setExposure(mode: 'manual' | 'continuous'): void {
@@ -184,7 +212,7 @@ export class CameraLink {
 
   /** Each call replaces all earlier constraints, so size and light always go together. */
   private constrain(): void {
-    this.track.applyConstraints({ ...this.size, advanced: this.light }).catch(() => undefined);
+    this.track.applyConstraints({ ...VIDEO, advanced: this.light }).catch(() => undefined);
   }
 
   /** After a picture, a camera that ends was unplugged or switched off. Before one, it never worked. */
@@ -207,7 +235,7 @@ export class CameraLink {
     clearTimeout(this.lockTimer);
     clearTimeout(this.pictureTimer);
     // Some drivers keep manual exposure for the next app that opens the camera.
-    if (this.locked) this.setExposure('continuous');
+    if (this.locked || this.short) this.setExposure('continuous');
     for (const track of this.stream.getTracks()) track.stop();
     this.post({ type: 'stop' });
     // Long enough for the worker to say goodbye to the backend.

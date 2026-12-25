@@ -4,7 +4,7 @@ import type { CameraEvents } from '../../src/signals/camera.ts';
 import { CaptureClock } from '../../src/signals/capture-clock.ts';
 import { readHeader, writeHeader } from '../../src/signals/frame-format.ts';
 import { createSignalHub, SignalError, type Recording } from '../../src/signals/index.ts';
-import { frameSize, interleaveUv, outputSize, rgbaToNv12 } from '../../src/signals/nv12.ts';
+import { frameSize, halveNv12, interleaveUv, outputSize, rgbaToNv12 } from '../../src/signals/nv12.ts';
 import type { FromWorker } from '../../src/signals/worker-protocol.ts';
 import { emptyPacket, one, packet } from './synthetic.ts';
 
@@ -472,12 +472,23 @@ describe('frames', () => {
     expect([...out.subarray(0, 4)]).toEqual([1, 8, 2, 9]);
     expect(outputSize(1281, 721, 1920, 1080)).toEqual({ width: 1280, height: 720 });
     expect(outputSize(3840, 2160, 1920, 1080)).toEqual({ width: 1920, height: 1080 });
-    // What Edge really hands over after a smaller size was asked for: full pixels, smaller display size.
-    const full = { visibleRect: { width: 1280, height: 720 }, codedWidth: 1280, codedHeight: 720 };
-    expect(frameSize({ ...full, displayHeight: 720 })).toEqual({ width: 1280, height: 720 });
-    expect(frameSize({ ...full, displayHeight: 540 })).toEqual({ width: 960, height: 540 });
-    expect(frameSize({ ...full, visibleRect: { width: 1272, height: 720 }, displayHeight: 480 })).toEqual({ width: 848, height: 480 });
-    expect(frameSize({ ...full, displayHeight: 1280 })).toEqual({ width: 1280, height: 720 });
+  });
+
+  it('sends small pictures as they are and large ones at half size', () => {
+    const size = (width: number, height: number) => frameSize({ visibleRect: { width, height }, codedWidth: width, codedHeight: height });
+    expect(size(640, 480)).toEqual({ width: 640, height: 480 });
+    expect(size(1280, 720)).toEqual({ width: 640, height: 360 });
+    expect(size(1920, 1080)).toEqual({ width: 960, height: 540 });
+    expect(frameSize({ visibleRect: null, codedWidth: 640, codedHeight: 480 })).toEqual({ width: 640, height: 480 });
+  });
+
+  it('halves NV12 without mixing brightness and colour', () => {
+    const from = new Uint8Array(8 * 4 * 1.5);
+    for (let i = 0; i < 32; i++) from[i] = i % 8 < 4 ? 40 : 200;
+    for (let i = 32; i < 48; i += 2) { from[i] = 90; from[i + 1] = 170; }
+    const to = new Uint8Array(4 * 2 * 1.5);
+    halveNv12(from, 8, 4, to);
+    expect([...to]).toEqual([40, 40, 200, 200, 40, 40, 200, 200, 90, 170, 90, 170]);
   });
 
   it('puts media timestamps on the page clock, strictly increasing', () => {

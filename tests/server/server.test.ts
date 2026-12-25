@@ -413,4 +413,23 @@ describe('native crashes', () => {
     expect(exits).toEqual([0]);
     expect(ready).toBe(1);
   });
+
+  it('replaces a server that is frozen inside a native call', async () => {
+    const file = join(root, 'frozen.mjs');
+    writeFileSync(file, `process.send('ready'); setInterval(() => process.send('alive'), 50); process.on('message', (m) => { if (m === 'shutdown') process.exit(0); if (m === 'freeze') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); });`);
+    const children: ChildProcess[] = [];
+    const exits: number[] = [];
+    const s = supervise(() => { const child = fork(file, [], { stdio: 'ignore' }); children.push(child); return child; },
+      { silenceMs: 600, log: () => undefined, exit: (code) => { exits.push(code); } });
+    const until = async (test: () => boolean) => { for (let i = 0; i < 400 && !test(); i++) await wait(10); expect(test()).toBe(true); };
+    await until(() => children.length === 1);
+    await wait(1500);
+    expect(children).toHaveLength(1);
+    children[0]!.send('freeze');
+    await until(() => children.length === 2);
+    await wait(300);
+    s.stop();
+    await until(() => exits.length === 1);
+    expect(exits).toEqual([0]);
+  });
 });

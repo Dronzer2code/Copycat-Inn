@@ -60,6 +60,10 @@ interface Live {
   width: number;
   height: number;
   sizeChanges: number;
+  /** The page's latest numbers about its camera. */
+  camera: string;
+  /** Average time the SDK keeps this thread busy per frame. */
+  callMs: number;
   lastFrameAt: number;
   startedAt: number;
   sawOutput: boolean;
@@ -104,7 +108,7 @@ export class SignalSession {
     }
     const now = performance.now();
     const live: Live = {
-      peer, binding: null, sdk: null, clock: new SessionClock(), status: 'starting', width: 0, height: 0, sizeChanges: 0,
+      peer, binding: null, sdk: null, clock: new SessionClock(), status: 'starting', width: 0, height: 0, sizeChanges: 0, camera: 'unknown', callMs: 0,
       lastFrameAt: now, startedAt: now, sawOutput: false, badFrames: 0, validation: null, ended: false,
       watchdog: setInterval(() => this.watch(live), Math.min(1000, this.timings.startMs / 4, this.timings.idleMs / 4)),
     };
@@ -175,6 +179,13 @@ export class SignalSession {
     else if (this.teardown) await settle(this.teardown, this.timings.teardownMs);
   }
 
+  /** Keeps only plain words and numbers: this text ends up in the log. */
+  note(peer: Peer, text: unknown): void {
+    if (this.live?.peer !== peer || typeof text !== 'string' || !/^[\w .,:]{1,160}$/.test(text)) return;
+    this.live.camera = text;
+    if (process.env['INN_LOG_CAMERA'] === '1') this.log(`[camera] ${text}, frame call ${this.live.callMs.toFixed(1)} ms`);
+  }
+
   /** The buffer is only read during this call. */
   frame(peer: Peer, message: Uint8Array): void {
     const live = this.live;
@@ -192,9 +203,11 @@ export class SignalSession {
     }
     const tsUs = live.clock.toSdk(header.captureUs);
     if (tsUs === null) return;
+    const from = performance.now();
     try {
       live.sdk.sendFrame(message.subarray(FRAME_HEADER_BYTES), header.width, header.height, header.stride, header.format, tsUs);
       live.badFrames = 0;
+      live.callMs += (performance.now() - from - live.callMs) * 0.05;
     } catch (error) {
       const e = error as { message?: unknown };
       // While the graph is still arming, refused frames are normal.
@@ -254,7 +267,7 @@ export class SignalSession {
 
   private fail(live: Live, reason: CameraFailure | 'unsupported', retryable: boolean, detail: string): void {
     if (live.ended) return;
-    this.log(`[signals] ${reason}: ${redact(detail, this.key)}`);
+    this.log(`[signals] ${reason}: ${redact(detail, this.key)}${reason === 'low-fps' ? ` Camera: ${live.camera}.` : ''}`);
     live.peer.send(reason === 'unsupported' ? { type: 'failure', reason, retryable: false } : { type: 'failure', reason, retryable });
     void this.end(live).then(() => live.peer.send({ type: 'status', status: 'off' }));
   }

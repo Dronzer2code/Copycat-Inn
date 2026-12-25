@@ -41,13 +41,31 @@ export function outputSize(width: number, height: number, maxWidth: number, maxH
   return { width: even(width), height: even(height) };
 }
 
-/**
- * The size to send. After applyConstraints asks for less, Edge keeps delivering the full pixels and only lowers the
- * display size, so the display size has to count or a slow connection would never get smaller frames.
- */
+/** The size to send: the camera's own up to 540 lines, or exactly half, which is cheap to make. */
 export function frameSize(
-  frame: { visibleRect: { width: number; height: number } | null; codedWidth: number; codedHeight: number; displayHeight: number },
+  frame: { visibleRect: { width: number; height: number } | null; codedWidth: number; codedHeight: number },
 ): { width: number; height: number } {
-  return outputSize(frame.visibleRect?.width ?? frame.codedWidth, frame.visibleRect?.height ?? frame.codedHeight,
-    MAX_FRAME_WIDTH, Math.min(MAX_FRAME_HEIGHT, frame.displayHeight));
+  const width = Math.floor(frame.visibleRect?.width ?? frame.codedWidth);
+  const height = Math.floor(frame.visibleRect?.height ?? frame.codedHeight);
+  const share = height > 540 || width > 960 ? 0.5 : 1;
+  return outputSize(width * share, height * share, MAX_FRAME_WIDTH, MAX_FRAME_HEIGHT);
+}
+
+/** Averages every 2x2 block. Width and height are those of the large picture and must be multiples of 4. */
+export function halveNv12(from: Uint8Array, width: number, height: number, to: Uint8Array): void {
+  let o = 0;
+  for (let y = 0; y < height; y += 2) {
+    let a = y * width;
+    let b = a + width;
+    for (let x = 0; x < width; x += 2, a += 2, b += 2) to[o++] = (from[a]! + from[a + 1]! + from[b]! + from[b + 1]! + 2) >> 2;
+  }
+  const chroma = width * height;
+  for (let y = 0; y < height / 2; y += 2) {
+    let a = chroma + y * width;
+    let b = a + width;
+    for (let x = 0; x < width; x += 4, a += 4, b += 4) {
+      to[o++] = (from[a]! + from[a + 2]! + from[b]! + from[b + 2]! + 2) >> 2;
+      to[o++] = (from[a + 1]! + from[a + 3]! + from[b + 1]! + from[b + 3]! + 2) >> 2;
+    }
+  }
 }

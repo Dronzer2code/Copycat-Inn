@@ -128,6 +128,7 @@ export function createApp(options: AppOptions): App {
       }
       if (message?.type === 'start') void session.start(peer);
       else if (message?.type === 'stop') void session.stop(peer);
+      else if (message?.type === 'camera') session.note(peer, message.note);
     });
   }
 

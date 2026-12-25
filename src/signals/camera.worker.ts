@@ -2,8 +2,9 @@
 import { FRAME_HEADER_BYTES } from '../shared/contracts.ts';
 import { CaptureClock } from './capture-clock.ts';
 import { PIXEL_NV12, writeHeader } from './frame-format.ts';
-import { frameSize, interleaveUv, rgbaToNv12 } from './nv12.ts';
-import { FRAME_HEIGHTS, type FrameHeight, type FromWorker, type ToWorker } from './worker-protocol.ts';
+import { brighten, cameraRate, meanLuma, nextGain } from './light.ts';
+import { frameSize, halveNv12, interleaveUv, rgbaToNv12 } from './nv12.ts';
+import type { ExposureState, FromWorker, ToWorker } from './worker-protocol.ts';
 
 const scope = self as unknown as {
   postMessage(message: FromWorker): void;
@@ -13,36 +14,33 @@ const scope = self as unknown as {
 const FRAME_BUDGET_US = 31_000;
 const MAX_CREDIT_US = 2.5 * FRAME_BUDGET_US;
 
-/** Raw video over a local socket is quick on an idle PC and slow on a busy one, so the size is chosen by measuring. */
-const TRIAL_FRAMES = 8;
-const TRIAL_LIMIT_MS = 1200;
-/** 30 fps plus headroom for the game itself. */
-const WANTED_FPS = 38;
-const SHRINK_WAIT_MS = 1500;
-const CHECK_FRAMES = 90;
 const REPORT_MS = 3000;
-const MIN_SENT_SHARE = 0.75;
 
 const clock = new CaptureClock();
 let socket: WebSocket | null = null;
 let reader: ReadableStreamDefaultReader<VideoFrame> | null = null;
 let accepted = false;
-let frameHeight = 0;
-let wantedHeight: FrameHeight = 720;
+let pictured = false;
+let exposure: ExposureState = 'auto';
+/** Brightness of the camera's own picture, and what it is multiplied by before sending. */
+let luma: number | null = null;
+let gain = 1;
 let stopped = false;
 let message = new ArrayBuffer(0);
+let large = new Uint8Array(0);
 let rgba = new Uint8Array(0);
 let canvas: OffscreenCanvasRenderingContext2D | null = null;
 
 scope.addEventListener('message', ({ data }) => {
   if (data.type === 'open') open(data);
+  else if (data.type === 'exposure') exposure = data.state;
   else stop();
 });
 
 function open(options: Extract<ToWorker, { type: 'open' }>): void {
   const ws = new WebSocket(options.url);
   socket = ws;
-  ws.onopen = () => void begin(ws);
+  ws.onopen = () => ws.send(JSON.stringify({ type: 'start' }));
   ws.onmessage = (e) => {
     if (typeof e.data !== 'string') return;
     const parsed = JSON.parse(e.data) as Extract<FromWorker, { type: 'server' }>['message'];
@@ -57,41 +55,6 @@ function open(options: Extract<ToWorker, { type: 'open' }>): void {
   void pump(reader, options.timeOrigin);
 }
 
-async function begin(ws: WebSocket): Promise<void> {
-  const fps = await trial(ws);
-  // Bytes per frame, relative to 1280x720.
-  const height = fps >= WANTED_FPS ? 720 : fps >= WANTED_FPS * 0.5625 ? 540 : 480;
-  if (height < 720) {
-    shrink(height);
-    // Changing size before the measurement starts keeps the chest trace in one piece.
-    const until = performance.now() + SHRINK_WAIT_MS;
-    while (!stopped && frameHeight > height && performance.now() < until) await pause(30);
-  }
-  if (!stopped && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'start' }));
-}
-
-/** Full-size frames per second the connection can carry. The backend ignores frames before 'start'. */
-async function trial(ws: WebSocket): Promise<number> {
-  const blank = new Uint8Array(FRAME_HEADER_BYTES + 1280 * 720 * 1.5);
-  ws.send(blank);
-  while (ws.bufferedAmount > 0 && ws.readyState === WebSocket.OPEN) await pause(2);
-  const from = performance.now();
-  let sent = 0;
-  while (sent < TRIAL_FRAMES && performance.now() - from < TRIAL_LIMIT_MS) {
-    if (stopped || ws.readyState !== WebSocket.OPEN) return 0;
-    if (ws.bufferedAmount <= blank.byteLength) { ws.send(blank); sent++; } else await pause(1);
-  }
-  while (ws.bufferedAmount > 0 && ws.readyState === WebSocket.OPEN && performance.now() - from < TRIAL_LIMIT_MS) await pause(1);
-  return (sent * 1000) / (performance.now() - from);
-}
-
-function shrink(height: FrameHeight): void {
-  wantedHeight = height;
-  scope.postMessage({ type: 'shrink', height });
-}
-
-const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
-
 function stop(): void {
   if (stopped) return;
   stopped = true;
@@ -104,12 +67,12 @@ function stop(): void {
 async function pump(frames: ReadableStreamDefaultReader<VideoFrame>, pageOrigin: number): Promise<void> {
   const toPage = performance.timeOrigin - pageOrigin;
   let seenUs = 0;
+  let lastUs = 0;
   let creditUs = MAX_CREDIT_US;
   let broken: string | null = null;
   let failures = 0;
-  let due = 0;
-  let sent = 0;
   let reported = { at: 0, count: 0 };
+  let second = { fromUs: 0, sent: 0, gaps: [] as number[] };
   while (!stopped) {
     let frame: VideoFrame | undefined;
     try {
@@ -118,25 +81,32 @@ async function pump(frames: ReadableStreamDefaultReader<VideoFrame>, pageOrigin:
       broken = String(error);
     }
     if (!frame) break;
-    if (frameHeight === 0) scope.postMessage({ type: 'picture' });
+    if (!pictured) scope.postMessage({ type: 'picture' });
+    pictured = true;
     try {
       const captureUs = clock.next(frame.timestamp, performance.now() + toPage);
       creditUs = Math.min(MAX_CREDIT_US, creditUs + captureUs - seenUs);
       seenUs = captureUs;
-      frameHeight = frameSize(frame).height;
-      const ready = accepted && socket?.readyState === WebSocket.OPEN && creditUs >= FRAME_BUDGET_US;
-      if (ready && ++due >= CHECK_FRAMES) {
-        const next = FRAME_HEIGHTS[FRAME_HEIGHTS.indexOf(wantedHeight) + 1];
-        // A smaller picture at 30 fps measures better than a large one that stutters.
-        if (sent < due * MIN_SENT_SHARE && next && frameHeight > next) shrink(next);
-        due = 0;
-        sent = 0;
+      if (second.fromUs === 0) second = { fromUs: captureUs, sent: 0, gaps: [] };
+      else second.gaps.push(captureUs - lastUs);
+      lastUs = captureUs;
+      const spanUs = captureUs - second.fromUs;
+      if (spanUs >= 1_000_000) {
+        const cameraFps = cameraRate(second.gaps);
+        scope.postMessage({ type: 'light', cameraFps, luma, gain });
+        if (socket?.readyState === WebSocket.OPEN) {
+          const note = `${cameraFps.toFixed(1)} fps from the camera, ${((second.sent * 1e6) / spanUs).toFixed(1)} sent, height ${frameSize(frame).height}, `
+            + `brightness ${luma === null ? 'unknown' : Math.round(luma)}, gain ${gain.toFixed(1)}, exposure ${exposure}`;
+          socket.send(JSON.stringify({ type: 'camera', note }));
+        }
+        second = { fromUs: captureUs, sent: 0, gaps: [] };
       }
+      const ready = accepted && socket?.readyState === WebSocket.OPEN && creditUs >= FRAME_BUDGET_US;
       if (ready && socket!.bufferedAmount <= message.byteLength * 2) {
         const used = await pack(frame, captureUs);
         if (!stopped && socket?.readyState === WebSocket.OPEN) socket.send(new Uint8Array(message, 0, used));
         creditUs -= FRAME_BUDGET_US;
-        sent++;
+        second.sent++;
         reported.count++;
         const elapsed = performance.now() - reported.at;
         if (reported.at === 0) {
@@ -164,33 +134,40 @@ async function pump(frames: ReadableStreamDefaultReader<VideoFrame>, pageOrigin:
 async function pack(frame: VideoFrame, captureUs: number): Promise<number> {
   const view = frame.visibleRect ?? { x: 0, y: 0, width: frame.codedWidth, height: frame.codedHeight };
   const { width, height } = frameSize(frame);
-  const luma = width * height;
-  const quarter = luma / 4;
-  const used = FRAME_HEADER_BYTES + luma + luma / 2;
+  const count = width * height;
+  const used = FRAME_HEADER_BYTES + count + count / 2;
   // The spare half plane after the message holds separate U and V until they are interleaved.
-  if (message.byteLength !== used + luma / 2) message = new ArrayBuffer(used + luma / 2);
-  const pixels = new Uint8Array(message, FRAME_HEADER_BYTES, luma + luma / 2);
-  const chromaAt = FRAME_HEADER_BYTES + luma;
-  const scaled = view.width - width > 1 || view.height - height > 1;
+  if (message.byteLength !== used + count / 2) message = new ArrayBuffer(used + count / 2);
+  const pixels = new Uint8Array(message, FRAME_HEADER_BYTES, count + count / 2);
   // Chroma is shared by 2x2 pixels, so a crop has to start on an even pixel.
-  const rect = { x: view.x & ~1, y: view.y & ~1, width, height };
-
-  if (frame.format === 'NV12' && !scaled) {
-    await frame.copyTo(message, { rect, layout: [{ offset: FRAME_HEADER_BYTES, stride: width }, { offset: chromaAt, stride: width }] });
-  } else if (frame.format === 'I420' && !scaled) {
-    await frame.copyTo(message, {
-      rect,
-      layout: [
-        { offset: FRAME_HEADER_BYTES, stride: width },
-        { offset: used, stride: width / 2 },
-        { offset: used + quarter, stride: width / 2 },
-      ],
-    });
-    interleaveUv(new Uint8Array(message, used, quarter), new Uint8Array(message, used + quarter, quarter),
-      new Uint8Array(message, chromaAt, luma / 2));
+  const x = view.x & ~1;
+  const y = view.y & ~1;
+  const halved = width < Math.floor(view.width) - 1;
+  // Only cameras far above full HD need more than halving. The canvas handles those.
+  const huge = halved && width * 2 < Math.floor(view.width) - 3;
+  if ((frame.format === 'NV12' || frame.format === 'I420') && !huge) {
+    const w = halved ? width * 2 : width;
+    const h = halved ? height * 2 : height;
+    const full = w * h;
+    // A canvas would scale too, but reading it back costs half the frame rate while the game is drawing.
+    if (halved && large.byteLength !== full * 2) large = new Uint8Array(full * 2);
+    const into = halved ? large : new Uint8Array(message, FRAME_HEADER_BYTES);
+    const rect = { x, y, width: w, height: h };
+    if (frame.format === 'NV12') {
+      await frame.copyTo(into, { rect, layout: [{ offset: 0, stride: w }, { offset: full, stride: w }] });
+    } else {
+      const spare = full * 1.5;
+      await frame.copyTo(into, { rect, layout: [{ offset: 0, stride: w }, { offset: spare, stride: w / 2 }, { offset: spare + full / 4, stride: w / 2 }] });
+      interleaveUv(into.subarray(spare, spare + full / 4), into.subarray(spare + full / 4, spare + full / 2), into.subarray(full, spare));
+    }
+    if (halved) halveNv12(large, w, h, pixels);
   } else {
-    rgbaToNv12(await readRgba(frame, rect, scaled), width, height, pixels);
+    rgbaToNv12(await readRgba(frame, { x, y, width, height }, halved), width, height, pixels);
   }
+  const now = meanLuma(pixels, count);
+  luma = luma === null ? now : luma + (now - luma) * 0.1;
+  gain = nextGain(gain, luma);
+  brighten(pixels, count, gain);
   writeHeader(message, { format: PIXEL_NV12, width, height, stride: width, captureUs });
   return used;
 }
