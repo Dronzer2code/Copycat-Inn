@@ -2,6 +2,8 @@ import { defineConfig } from '@playwright/test';
 import { FAKE_CAMERA } from './tests/e2e/fake-camera.ts';
 
 const PORT = 4199;
+/** Tests another build than dist/, for example while a game is open from there: `vite build --outDir qa/dist`, then E2E_DIST=qa/dist. */
+const OTHER_DIST = process.env['E2E_DIST'];
 
 /** Runs the real server over the built page: `vite build` first, then `npx playwright test`. */
 export default defineConfig({
@@ -15,9 +17,9 @@ export default defineConfig({
   fullyParallel: false,
   reporter: 'list',
   webServer: {
-    command: 'node server/main.ts',
+    command: OTHER_DIST ? 'node tests/e2e/serve-dist.ts' : 'node server/main.ts',
     url: `http://127.0.0.1:${PORT}/api/health`,
-    env: { PORT: String(PORT) },
+    env: { PORT: String(PORT), ...(OTHER_DIST ? { E2E_DIST: OTHER_DIST } : {}) },
     reuseExistingServer: false,
     timeout: 20_000,
   },

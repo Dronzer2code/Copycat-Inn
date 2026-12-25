@@ -1,5 +1,6 @@
 import type { GuestId, NightId, Settings } from '../shared/contracts.ts';
 import type { NightRecord, SaveData } from './ports.ts';
+import { defaultStudy, readStudy } from './study.ts';
 
 export const SAVE_KEY = 'copycat-inn';
 export const SKYLINE_SAMPLES = 64;
@@ -8,7 +9,7 @@ const GUESTS: readonly GuestId[] = ['pip', 'bramble', 'olive', 'tofu', 'mochi'];
 const NIGHTS: readonly NightId[] = [1, 2, 3];
 
 export function defaultSave(reducedMotion = false): SaveData {
-  return { version: 1, nights: {}, settings: { muted: false, volume: 0.7, reducedMotion } };
+  return { version: 1, nights: {}, settings: { muted: false, volume: 0.7, reducedMotion }, study: defaultStudy() };
 }
 
 type Loose = Record<string, unknown>;
@@ -49,6 +50,7 @@ export function parseSave(text: string | null, reducedMotion = false): SaveData 
   }
   if (!isObject(raw) || raw['version'] !== 1) return save;
   save.settings = readSettings(raw['settings'], save.settings);
+  save.study = readStudy(raw['study']);
   const nights = raw['nights'];
   if (isObject(nights)) {
     for (const n of NIGHTS) {

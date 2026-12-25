@@ -9,7 +9,9 @@ export type GuestId = 'pip' | 'bramble' | 'olive' | 'tofu' | 'mochi';
 export type RoomId = 'hearth' | 'pantry' | 'moon' | 'quilt' | 'attic';
 export type NightId = 1 | 2 | 3;
 export type ScreenId =
-  | 'title' | 'consent' | 'setup' | 'night' | 'lightsOut' | 'morning' | 'guestbook';
+  | 'title' | 'consent' | 'setup' | 'night' | 'lightsOut' | 'morning' | 'guestbook'
+  /** Snow Day: the guests play outside while the player studies. Nothing to control, camera off. */
+  | 'snowday';
 
 export const ROOM_ADJACENCY: Readonly<Record<RoomId, readonly RoomId[]>> = {
   moon: ['quilt'],
@@ -55,7 +57,10 @@ export type CameraMessage =
   | { type: 'failure'; reason: CameraFailure; retryable: boolean };
 
 /** Browser -> server, JSON text frames. Video frames are binary messages, see FRAME_HEADER_BYTES. */
-export type ClientMessage = { type: 'start' } | { type: 'stop' };
+export type ClientMessage =
+  | { type: 'start' } | { type: 'stop' }
+  /** Numbers for the server's log, so a camera problem can be explained. Never image content. */
+  | { type: 'camera'; note: string };
 
 /**
  * Binary video frame: a 16-byte little-endian header, then tightly packed pixels.
@@ -102,6 +107,10 @@ export interface SignalHub {
   readonly state: SignalState;
   /** Live camera stream for the setup preview. Null when the camera is off. */
   readonly stream: MediaStream | null;
+  /** True while the camera has too little light. The page then lights the player's face with a bright frame. */
+  readonly dim?: boolean;
+  /** How much the picture is brightened before measuring. The preview shows the same. */
+  readonly gain?: number;
   /** Events since the previous call. Call once per sim step. */
   drainEvents(): SignalEvent[];
   update(nowMs: number): void;
@@ -206,6 +215,22 @@ export interface GameSim {
 
 export interface Settings { muted: boolean; volume: number; reducedMotion: boolean }
 
+// ---------- Snow Day (study timer) ----------
+
+/** The app owns the time. World and sound only show it. */
+export interface StudyState {
+  /** ready: the timer is being set. */
+  phase: 'ready' | 'focus' | 'break';
+  /** False while paused, and always in 'ready'. */
+  running: boolean;
+  /** 0..1 of the current phase that has passed. 0 in 'ready'. */
+  progress: number;
+  /** Seconds left in this phase. In 'ready': the focus length being set, so the big clock follows the steppers. */
+  remainingS: number;
+  /** 1-based focus round. During a break: the round that was just finished. Each round builds one snowman. */
+  round: number;
+}
+
 export interface WorldView {
   load(onProgress: (fraction: number) => void): Promise<void>;
   setScreen(screen: ScreenId): void;
@@ -213,6 +238,8 @@ export interface WorldView {
   /** Skyline values 0..1 used for the morning mountains. */
   setSkyline(values: readonly number[]): void;
   handle(events: readonly GameEvent[]): void;
+  /** Call every frame on 'snowday'. The guests cheer by themselves when the phase changes. */
+  setStudy(study: StudyState): void;
   render(snapshot: GameSnapshot | null, signal: SignalState, dtS: number): void;
   /** What is under the pointer, in CSS pixels. */
   pick(x: number, y: number): { guest?: GuestId; room?: RoomId; door?: boolean } | null;
@@ -230,6 +257,11 @@ export interface AudioView {
   setSettings(s: Settings): void;
   setScreen(screen: ScreenId): void;
   handle(events: readonly GameEvent[]): void;
+  /**
+   * Lofi for 'snowday'. On that screen sound MUST go on while the tab is hidden, when update() is not called.
+   * bell is set once, on the call where a phase ends by itself.
+   */
+  setStudy(study: StudyState, bell?: 'focusDone' | 'breakDone'): void;
   update(snapshot: GameSnapshot | null, signal: SignalState, dtS: number): void;
 }
 

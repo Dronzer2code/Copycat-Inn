@@ -3,6 +3,7 @@
 .env.txt
 node_modules/
 dist/
+dist-web/
 dist-electron/
 release/
 .tools/
@@ -13,3 +14,7 @@ __pycache__/
 *.pyc
 # Third-party agent skills, used while building only
 .agents/
+trailer/node_modules/
+trailer/public/
+trailer/assets/audio/
+trailer/out/

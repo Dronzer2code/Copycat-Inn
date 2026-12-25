@@ -4,7 +4,7 @@ from math import *
 from mathutils import Vector as V, Matrix
 from mathutils.bvhtree import BVHTree
 from functools import lru_cache
-import json, struct, random
+import json, struct, random, os
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[3]
@@ -156,15 +156,16 @@ def bake(groups,samples):
                 if d is not None:shade+=(1-d/.52)**2
             colors[j]*=1-.66*shade/samples
 
-def export(name,samples=12):
+def export(name,samples=12,*,validate=None,publish=True):
     # Direct glTF packing preserves authored normals, pivots and linear Color in COLOR_0.
     assert required[name]<=nodes.keys(),required[name]-nodes.keys()
     groups=[d for _,g in nodes.values() if g for d in g.values()]
     print(name,count(),flush=True)
-    assert count()<=dict(inn=40000,props=12000)[name]
+    assert count()<=dict(inn=40000,props=12000,study=9000)[name]
     if name=='inn':bake(groups,samples)
     else:
-        for _,g in nodes.values():bake(list(g.values()),samples)
+        for _,g in nodes.values():
+            if g:bake(list(g.values()),samples)
     blob=bytearray()
     doc=dict(asset=dict(version='2.0',generator='Copycat Inn / clay'),scene=0,
              scenes=[dict(nodes=list(range(len(nodes))))],nodes=[],meshes=[],materials=[],
@@ -202,7 +203,8 @@ def export(name,samples=12):
     stage=path.with_suffix('.tmp.glb')
     stage.write_bytes(data)
     verify(name,stage)
-    stage.replace(path)
+    if validate:validate(stage,doc)
+    if publish:os.replace(stage,path)
 
 def verify(name,path=None):
     path=path or OUT/(name+'.glb')
@@ -255,4 +257,3 @@ def tile(p,size,c,r=.025,angle=0,axis='Z'):
 def hoop(p,r,w,c,n=20,axis='Z',ratio=1):
     m=Matrix.Rotation(pi/2 if axis=='Y' else 0,3,'X')
     cord([V(p)+m@V((r*cos(tau*i/n),r*ratio*sin(tau*i/n),0)) for i in range(n+1)],w,c,6)
-

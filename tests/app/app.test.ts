@@ -12,14 +12,18 @@ const flush = async (): Promise<void> => { for (let i = 0; i < 8; i++) await Pro
 let hub: FakeHub, sim: FakeSim, view: FakeView, audio: FakeAudio, ui: FakeUi, app: App, clock: number;
 let stored: SaveData, writes: number, downloads: string[];
 let timers: { ms: number; fn: () => void }[];
+/** Wall clock, and the interval that also runs in a hidden tab. */
+let wall: number, beat: (() => void) | null;
 
-function make(speed = 1, cameraSupported = true): void {
+function make(speed = 1, cameraSupported = true, saved = defaultSave()): void {
   hub = new FakeHub(); sim = new FakeSim(); view = new FakeView(); audio = new FakeAudio(); ui = new FakeUi();
-  clock = 1000; stored = defaultSave(); writes = 0; downloads = []; timers = [];
+  clock = 1000; wall = Date.UTC(2026, 11, 25, 12); beat = null; stored = saved; writes = 0; downloads = []; timers = [];
   const store: SaveStore = { load: () => stored, write: (s) => { stored = structuredClone(s); writes++; }, erase: () => { stored = defaultSave(); } };
   app = new App({
     hub, sim, view, audio, ui, store, speed, cameraSupported,
     now: () => clock, seed: () => 7, download: (_b, n) => downloads.push(n), reload: () => {},
+    wall: () => wall,
+    every: (_ms, fn) => { beat = fn; return () => { beat = null; }; },
     later: (ms, fn) => {
       const timer = { ms, fn };
       timers.push(timer);
@@ -29,7 +33,7 @@ function make(speed = 1, cameraSupported = true): void {
   app.start();
   app.frame(clock);
 }
-const tick = (ms: number): void => { clock += ms; app.frame(clock); };
+const tick = (ms: number): void => { clock += ms; wall += ms; app.frame(clock); };
 const run = (s: number): void => { for (let t = 0; t < s * 1000; t += 40) tick(40); };
 const paw = async (): Promise<void> => { app.act({ type: 'playPaw' }); await flush(); };
 
@@ -509,4 +513,152 @@ it('erases the guestbook but keeps the settings', () => {
   expect(app.save).toMatchObject({ nights: {}, settings: { muted: true } });
   expect(stored.nights).toEqual({});
   expect(writes).toBe(1);
+});
+
+describe('Snow Day', () => {
+  const MIN = 60_000;
+  /** Time passes with the tab in view. */
+  const pass = (ms: number): void => { wall += ms; clock += 16; app.frame(clock); };
+  const short = (): void => {
+    app.act({ type: 'snowday' });
+    app.act({ type: 'studySet', patch: { focusMin: 5, breakMin: 1, rounds: 2 } });
+    app.act({ type: 'studyStart' });
+  };
+
+  it('opens without any signal source and leaves the guests alone', async () => {
+    app.act({ type: 'snowday' });
+    await flush();
+    tick(16);
+    expect(app.screen).toBe('snowday');
+    expect(hub.camera).toBeNull();
+    expect(hub.state.source).toBe('none');
+    expect(ui.source).toBe('none');
+    view.under = { guest: 'pip' };
+    expect(app.pointerMove(5, 5)).toBe(false);
+    app.pointerDown(5, 5);
+    expect(view.hover).toBeNull();
+    expect(sim.commands).toEqual([]);
+    expect(view.study).toEqual({ phase: 'ready', running: false, progress: 0, remainingS: 1500, round: 1 });
+  });
+
+  it('shows the big clock what is being set, and remembers it', () => {
+    app.act({ type: 'snowday' });
+    app.act({ type: 'studySet', patch: { focusMin: 40 } });
+    expect(view.study!.remainingS).toBe(2400);
+    expect(stored.study.settings).toEqual({ focusMin: 40, breakMin: 5, rounds: 4 });
+  });
+
+  it('runs focus, break and focus, and rings once for each', () => {
+    short();
+    pass(2 * MIN);
+    expect(audio.study).toEqual({ phase: 'focus', running: true, progress: 0.4, remainingS: 180, round: 1 });
+    pass(3 * MIN);
+    pass(16);
+    expect(audio.bells).toEqual(['focusDone']);
+    expect(view.study).toMatchObject({ phase: 'break', running: true, round: 1 });
+    pass(MIN);
+    expect(audio.bells).toEqual(['focusDone', 'breakDone']);
+    expect(ui.study).toMatchObject({ phase: 'focus', round: 2, time: '5:00' });
+    pass(5 * MIN);
+    pass(16);
+    expect(audio.bells).toEqual(['focusDone', 'breakDone', 'focusDone']);
+    expect(ui.study).toMatchObject({ view: 'done', finished: { rounds: 2, minutes: 10 }, today: 2 });
+    expect(stored.study).toMatchObject({ run: null, today: { focuses: 2 } });
+    expect(ui.toasts).toEqual([]);
+  });
+
+  it('goes on in a hidden tab, where only the interval runs', () => {
+    short();
+    app.setHidden(true);
+    expect(ui.dialog).toBeNull();
+    expect(timers).toEqual([]);
+    for (let i = 0; i < 301; i++) { wall += 1000; beat!(); }
+    expect(audio.bells).toEqual(['focusDone']);
+    expect(ui.study).toMatchObject({ phase: 'break', running: true });
+    app.setHidden(false);
+    pass(16);
+    expect(audio.bells).toEqual(['focusDone']);
+  });
+
+  it('announces phases, not seconds', () => {
+    short();
+    ui.said = [];
+    for (let i = 0; i < 100; i++) pass(1000);
+    expect(ui.said).toEqual([]);
+    pass(4 * MIN);
+    expect(ui.said).toEqual(['Break time.']);
+  });
+
+  it('has Space, Escape and M, and asks before it cuts a focus short', () => {
+    short();
+    expect(app.key('Space', true, false, true)).toBe(false);
+    app.key('Space', true, false, false);
+    expect(ui.study!.running).toBe(false);
+    pass(9 * MIN);
+    expect(ui.study!.time).toBe('5:00');
+    app.key('Space', true, false, false);
+    expect(ui.study!.running).toBe(true);
+    app.key('KeyM', true, false, false);
+    expect(stored.settings.muted).toBe(true);
+    expect([app.key('KeyP', true, false, false), app.key('Enter', true, false, false), app.key('Digit1', true, false, false)]).toEqual([false, false, false]);
+
+    app.key('Escape', true, false, false);
+    expect(ui.dialog).toEqual({ kind: 'endStudy' });
+    pass(MIN);
+    expect(ui.study!.time).toBe('4:00');
+    app.key('Escape', true, false, false);
+    expect(ui.dialog).toBeNull();
+    app.key('Escape', true, false, false);
+    app.act({ type: 'studyEndNow' });
+    expect(ui.dialog).toBeNull();
+    expect(ui.study).toMatchObject({ view: 'done', finished: { rounds: 0, minutes: 1 } });
+    expect(stored.study.run).toBeNull();
+  });
+
+  it('closes the question when the focus ends by itself, and ends a break without one', () => {
+    short();
+    app.act({ type: 'studyEnd' });
+    pass(5 * MIN);
+    expect(ui.dialog).toBeNull();
+    app.act({ type: 'studyEnd' });
+    expect(ui.dialog).toBeNull();
+    expect(ui.study!.view).toBe('done');
+  });
+
+  it('comes back to a running session after a reload', () => {
+    short();
+    pass(MIN);
+    const kept = structuredClone(stored);
+    make(1, true, kept);
+    expect(app.screen).toBe('snowday');
+    expect(ui.study).toMatchObject({ view: 'offer', time: '5:00' });
+    app.act({ type: 'studyCarryOn' });
+    expect(audio.study).toMatchObject({ phase: 'focus', running: true });
+  });
+
+  it('leaves for the front door with the clock stopped', async () => {
+    app.act({ type: 'snowday' });
+    app.act({ type: 'home' });
+    await flush();
+    expect(app.screen).toBe('title');
+    expect(beat).toBeNull();
+  });
+
+  it('a crash keeps the session for the reload and stops its clock', async () => {
+    short();
+    app.fatal('Oh no');
+    await flush();
+    expect(beat).toBeNull();
+    expect(audio.study!.running).toBe(false);
+    expect(stored.study.run).not.toBeNull();
+    expect(() => app.setHidden(true)).not.toThrow();
+  });
+
+  it('is erased with the guestbook', () => {
+    app.save.study.today = { date: '2026-12-25', focuses: 3 };
+    app.save.study.settings.rounds = 8;
+    app.act({ type: 'erase' });
+    app.act({ type: 'snowday' });
+    expect(ui.study).toMatchObject({ today: 0, settings: { rounds: 4 } });
+  });
 });

@@ -135,6 +135,13 @@ for (const [width, height] of [[1024, 640], [2560, 1440], [390, 800]] as const) 
       expect(box.y + box.height, selector).toBeLessThanOrEqual(height);
     };
     await inside('.title-col');
+    await page.getByRole('button', { name: 'Snow Day' }).click();
+    await inside('.study-card');
+    const card = (await page.locator('.study-card').boundingBox())!;
+    // The snow keeps the right 60% of a wide window, and the upper half of a narrow one.
+    if (width > 700) expect(card.x + card.width).toBeLessThanOrEqual(width * 0.4);
+    else expect(card.y).toBeGreaterThan(height * 0.5);
+    await page.getByRole('button', { name: 'Front door' }).click();
     await page.getByRole('button', { name: 'Play in Paw Mode' }).click();
     await page.locator('.knock').click();
     for (const s of ['.cluster', '.corner', '.badge', '.rack']) await inside(s);

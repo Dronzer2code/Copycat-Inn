@@ -8,6 +8,8 @@ Copycat Inn is a small 3D browser game built with the [Presage SmartSpectra SDK]
 
 ## Play
 
+Try it right now in Paw Mode: https://dronzer2code.github.io/Copycat-Inn/ (no camera there; camera play runs on your own computer, see below).
+
 You need Node.js 22.18 or later and a browser with WebGL 2.
 
 Camera play needs more, because of two limits:
@@ -53,6 +55,16 @@ There are three nights and no way to lose. Stars reward good neighbours and few 
 | Tofu, bunny | Giggles | A straight face through three jokes |
 | Mochi, fox kit | Everything | Copying a short row of faces |
 
+## Snow Day, the study timer
+
+**Snow Day** on the front page is a place to work, not a level. The five animals play in the snow, soft lofi plays, and a big clock runs a Pomodoro timer. You cannot control or click the animals there. The camera is off, so when they look up and wave they only pretend to see you.
+
+Set the focus time (5 to 90 minutes), the short break (1 to 30) and the rounds (1 to 8), then press **Start**. Focus and break follow each other by themselves, with a bell in between. After five seconds without mouse or keys only a small time stays on screen.
+
+- The timer follows the computer's clock, so it stays right in a hidden tab. The tab's title shows the time left.
+- If the computer slept past the end of a part, the next part waits for you.
+- After a reload you can carry on, as long as the current part is not over.
+
 ## Controls
 
 | Key | Does |
@@ -64,6 +76,8 @@ There are three nights and no way to lose. Stars reward good neighbours and few 
 | `Esc` or `P` | Pause |
 | `M` | Sound on or off |
 | Hold `Space` at lights out | Same as closing your eyes |
+| `Space` on a Snow Day | Pause or resume the timer |
+| `Esc` on a Snow Day | End the session |
 
 Paw Mode replaces the camera with simulated signals and says so on screen the whole time. Use the round buttons or these keys:
 
@@ -116,7 +130,7 @@ More detail is in `docs/`.
 - The API key stays in the Node program. It is never sent to the page.
 - If the page is hidden for ten seconds, the camera turns off by itself. When you come back, the game says so and one press turns it on again.
 - A camera-on sign with a **Stop** button is visible for as long as the camera runs, also above menus.
-- Stars, keepsakes, settings and one 64-point skyline per finished night are kept in this browser's local storage. No video, pulse or raw breathing trace is kept. **Settings > Erase guestbook** deletes all of it.
+- Stars, keepsakes, settings and one 64-point skyline per finished night are kept in this browser's local storage. Snow Day keeps its timer settings, the number of focus rounds finished today, and the session that is running. No video, pulse or raw breathing trace is kept. **Settings > Erase guestbook** deletes all of it.
 - Postcards are created only when you press **Save postcard**.
 - Copycat Inn is a toy, not a medical device. It does not diagnose, treat or measure health.
 
@@ -145,11 +159,11 @@ npm test            # unit tests
 npm run test:e2e    # builds, then plays all three nights in Edge
 ```
 
-The end-to-end tests use a small generated video, never a real webcam. They speed up Paw Mode with `?speed=8`, which works only on this computer and never affects the camera. `tests/app/preview.html` shows the interface over a flat stand-in world on the dev server.
+The end-to-end tests use a small generated video, never a real webcam. They speed up Paw Mode and the Snow Day timer with `?speed=8`, which works only on this computer and never affects the camera. `tests/app/preview.html` shows the interface over a flat stand-in world on the dev server.
 
 ## Credits
 
 - Vital signs and face signals: [Presage SmartSpectra SDK](https://www.npmjs.com/package/@smartspectra/node-sdk)
 - 3D: [Three.js](https://threejs.org/); models made for this game with Blender scripts
 - Lettering: [Fredoka](https://fontsource.org/fonts/fredoka), SIL Open Font License
-- Music and sound: generated in the browser with Web Audio for this game
+- Music and sound, lofi included: generated in the browser with Web Audio for this game

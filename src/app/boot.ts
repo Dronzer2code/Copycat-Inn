@@ -27,7 +27,11 @@ function download(bytes: Uint8Array, name: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+/** `npm run build:web` makes the copy for a plain web host. */
+const ONLINE = import.meta.env.MODE === 'web';
+
 async function readHealth(): Promise<Health | null> {
+  if (ONLINE) return null;
   try {
     const res = await fetch('/api/health');
     return res.ok ? ((await res.json()) as Health) : null;
@@ -73,8 +77,14 @@ async function open(make: Modules): Promise<void> {
       const id = setTimeout(fn, ms);
       return () => clearTimeout(id);
     },
+    every: (ms, fn) => {
+      const id = setInterval(fn, ms);
+      return () => clearInterval(id);
+    },
+    wall: () => Date.now(),
     // The way src/signals takes frames from the camera. Firefox and Safari do not offer it on the page.
-    cameraSupported: 'MediaStreamTrackProcessor' in globalThis,
+    cameraSupported: !ONLINE && 'MediaStreamTrackProcessor' in globalThis,
+    online: ONLINE,
   });
   app.start();
   void readHealth().then((health) => app.setHealth(health));
@@ -91,7 +101,8 @@ async function open(make: Modules): Promise<void> {
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button === 0) app.pointerDown(e.clientX, e.clientY);
   });
-  const isControl = (t: EventTarget | null): boolean => t instanceof Element && t.closest('button, input, a') !== null;
+  // A slider has no use for Space, so that stays with the game.
+  const isControl = (t: EventTarget | null): boolean => t instanceof Element && t.closest('button, input:not([type=range]), a') !== null;
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (app.key(e.code, true, e.repeat, isControl(e.target))) e.preventDefault();

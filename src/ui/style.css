@@ -45,7 +45,7 @@ kbd {
 .stack { display: grid; gap: .8rem; justify-items: stretch; }
 
 /* Soft shade behind text on the 3D view, one flavour per screen. */
-.dim { position: absolute; inset: 0; opacity: 0; transition: opacity .9s; }
+.dim { z-index: -1; position: absolute; inset: 0; opacity: 0; transition: opacity .9s; }
 [data-screen='title'] .dim { opacity: 1; background: linear-gradient(90deg, rgb(20 26 54 / .82), rgb(20 26 54 / .5) 30%, transparent 56%); }
 [data-screen='lightsOut'] .dim { opacity: 1; background: radial-gradient(circle at 50% 42%, rgb(12 16 38 / .5), rgb(8 10 26 / .9)); }
 [data-screen='setup'] .dim { opacity: 1; background: linear-gradient(90deg, rgb(20 26 54 / .6), rgb(20 26 54 / .3) 45%, transparent 60%); }
@@ -149,6 +149,15 @@ kbd {
 .window .star { width: .95rem; height: .95rem; color: rgb(255 255 255 / .28); }
 .window .star.on { color: var(--honey); }
 .links { display: flex; gap: 1rem; margin-left: -.4rem; }
+
+/* Quieter than the two ways to play. */
+.snow-entry {
+  display: flex; align-items: center; gap: .7rem; min-height: 3rem; padding: .4rem 1.3rem .45rem; color: var(--cream); font-weight: 580; text-align: left; line-height: 1.15;
+  background: rgb(30 42 74 / .5); border: .1rem dashed rgb(251 235 211 / .6); border-radius: 1.2rem 1rem 1.3rem 1rem; transition: background .16s;
+}
+.snow-entry:hover { background: rgb(74 84 128 / .8); }
+.snow-entry .label { display: grid; }
+.snow-entry small { font-size: .84rem; font-weight: 450; }
 
 /* ---------- consent, setup ---------- */
 
@@ -336,6 +345,41 @@ body:has(.lost:not([hidden])) .toasts { display: none; }
 .morning-card .felt { padding-inline: 1.05rem; }
 .quiet { margin: -.3rem 0 -.5rem -.4rem; }
 
+/* ---------- Snow Day ---------- */
+
+/* The card keeps to the left 40% of a wide window. The rest belongs to the snow. */
+.snowday { display: flex; align-items: center; padding-left: clamp(1.4rem, 5vw, 8rem); }
+.study-card { width: min(23rem, 34vw); display: grid; gap: .8rem; transition: opacity 1.2s; }
+.steppers { display: grid; gap: .35rem; }
+.stepper { display: grid; grid-template-columns: 1fr auto 4.4rem auto; align-items: center; font-weight: 560; }
+.stepper output { text-align: center; font-weight: 640; font-size: 1.12rem; }
+.knob {
+  display: grid; place-items: center; width: 2.7rem; height: 2.7rem; border-radius: 50%; font-size: 1.5rem; font-weight: 640; line-height: 1; color: #fff6e8;
+  background: var(--dusk); box-shadow: 0 .16rem 0 #2c3459, inset 0 0 0 .2rem var(--dusk), inset 0 0 0 .27rem rgb(255 240 214 / .3);
+}
+.knob:hover { filter: brightness(1.12); }
+.knob:active { transform: translateY(.12rem); }
+.knob[aria-disabled] { opacity: .4; cursor: default; filter: none; }
+.study-facts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem 1rem; }
+.time, .mini { display: flex; font-weight: 600; line-height: 1; }
+.time span, .mini span { width: .64em; text-align: center; }
+.time .colon, .mini .colon { width: .32em; }
+.time { font-size: clamp(3.6rem, 7.2vw, 6.4rem); margin-left: -.04em; }
+.study-sound { display: flex; align-items: center; gap: .7rem; padding-top: .6rem; border-top: .1rem dashed rgb(138 90 60 / .5); }
+.study-sound input { flex: 1; min-width: 0; }
+.mute { display: grid; place-items: center; width: 2.6rem; height: 2.6rem; margin-left: -.4rem; color: #6b3a24; }
+/* What stays while the player works. */
+.mini {
+  position: absolute; left: 1.4rem; bottom: 1.4rem; padding: .5rem .8rem .55rem; font-size: 1.7rem; color: var(--cream); background: rgb(30 42 74 / .72);
+  border-radius: 1rem 1.2rem .9rem 1.1rem; opacity: 0; transition: opacity 1.2s;
+}
+.snowday[data-quiet][data-running] .study-card { opacity: 0; }
+/* A first touch only brings the controls back. It must not press one that nobody can see. */
+#ui .snowday[data-quiet][data-running] :is(.study-card, .study-card *) { pointer-events: none; }
+.snowday[data-quiet][data-running] .mini { opacity: 1; }
+[data-dialog] .snowday .study-card { opacity: 1; }
+[data-dialog] .snowday .mini { opacity: 0; }
+
 /* ---------- guestbook ---------- */
 
 .book { display: grid; grid-template-columns: 1fr 1fr; width: min(58rem, 100%); padding: .75rem; background: linear-gradient(100deg, #78242f, #8d303c 50%, #6d1f2a); border-radius: 1rem 1.2rem 1.1rem .9rem; box-shadow: 0 1.6rem 3rem rgb(8 8 26 / .5), inset 0 0 0 .1rem rgb(255 226 178 / .22); }
@@ -400,12 +444,19 @@ input[type='range']::-webkit-slider-thumb { appearance: none; width: 1.7rem; hei
 
 /* ---------- small windows ---------- */
 
+@media (max-height: 760px) and (min-width: 700px) {
+  .title-col { gap: .9rem; }
+  .choices { gap: .75rem; }
+}
+
 @media (max-height: 700px) and (min-width: 700px) {
   .title-col { gap: .75rem; }
   .logo { width: 19rem; }
   .tagline { font-size: 1.08rem; }
   .mirror-frame { width: 44vh; }
   .leaf { padding-block: 1rem .9rem; gap: .6rem; }
+  .choices { gap: .7rem; }
+  .window .pane { width: 2.9rem; height: 3rem; }
   .skyline { height: 4.2rem; }
   .sheet { gap: .7rem; padding-block: 1.2rem; }
 }
@@ -418,6 +469,11 @@ input[type='range']::-webkit-slider-thumb { appearance: none; width: 1.7rem; hei
   .title-col { gap: .85rem; }
   .logo { width: min(17rem, 74vw); }
   .tagline { font-size: 1.05rem; }
+  .choices { gap: .8rem; }
+  .snowday { align-items: flex-end; padding: .7rem; }
+  .study-card { width: 100%; padding: 1.1rem 1.3rem; gap: .55rem; }
+  .time { font-size: 4.2rem; }
+  .mini { left: .9rem; bottom: .9rem; }
   .facts, .book, .sheet.pause { grid-template-columns: 1fr; }
   .howto { padding: .8rem 0 0; border-left: 0; border-top: .12rem dashed rgb(138 90 60 / .5); gap: .25rem; font-size: .92rem; }
   .middle { place-items: start center; }
@@ -457,3 +513,13 @@ input[type='range']::-webkit-slider-thumb { appearance: none; width: 1.7rem; hei
   .pads { gap: .4rem; }
   .note { max-width: 20rem; font-size: 1.1rem; }
 }
+
+/* In a dim room the screen lights the player's face. It sits over the 3D view and under every control. */
+#ui::before {
+  content: ''; position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 1.6s ease;
+  box-shadow: inset 0 0 0 clamp(.9rem, 3.4vmin, 2.6rem) #fff4dc, inset 0 0 14vmin 5vmin rgb(255 236 196 / .8);
+}
+body[data-lamp] #ui::before { opacity: 1; }
+
+/* The mirror shows the brightened picture, as the game sees it. */
+#ui video { filter: brightness(var(--camera-gain, 1)); }

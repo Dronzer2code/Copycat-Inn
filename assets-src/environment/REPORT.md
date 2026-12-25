@@ -108,3 +108,20 @@ The visual passes included the following changes.
 - Lamps, window panes and flame tips have constant emission grouped by material. The renderer must supply lighting for moving glows and room-specific dimming. The previews include temporary lights. Smoke begins slightly inside the chimney rim. Offset a smoke sprite upward by about 0.04 if needed.
 - AO is baked for the closed door and resting mobile. It stays fixed as those parts move. Runtime performance and placement with the five character GLBs were not measured here.
 
+
+## Study mode
+
+`public/models/study.glb` contains **8,974 triangles, 219,652 bytes, 13 primitives and 13 direct scene children**. All use +Y up and +Z forward. The only nonzero translation belongs to the empty. Colours, baked AO and lighting materials follow props.glb. There are no lights, textures, clips or morphs.
+
+| Nodes | Origin and placement | Triangles |
+|---|---|---:|
+| StudyClock | Ground below post, height 2.300 m | 2,716 |
+| ClockAnchor | Empty at (0, 1.556, 0.212) relative to the clock placement | 0 |
+| ClockHand | Hub centre at local zero. Place at ClockAnchor, rotate about Z from +Y. Negative angles advance clockwise. | 316 |
+| SnowmanBase, SnowmanMiddle, SnowmanHead, SnowmanFace, SnowmanArms, SnowmanScarf, SnowmanHat | Shared ground centre. Give all seven the same placement. Completed height 1.348 m. | 4,246 |
+| Snowball | Ball centre, 0.120 m above ground at rest | 164 |
+| Sled | Ground under frame. Runners span about 0.9 m. Allow another 0.19 m ahead for the rope. | 960 |
+| SnowFort | Ground centre, wall about 1.75 × 0.45 m, flag reaches 0.834 m | 572 |
+
+Build with `.tools/python/tools/python.exe assets-src/environment/study.py`. The script stages in public/models, re-imports, validates the hand sweep and publishes with os.replace. To render one view append `--view clock`, replacing clock with snowman, items, all, distance, front, three_quarter or side. All eight previews were inspected. The 9 m check used a 45° square camera. The game must position the separate nodes before display.
+

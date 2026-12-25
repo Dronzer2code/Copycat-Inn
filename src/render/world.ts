@@ -4,13 +4,15 @@ import {
   PCFShadowMap, PlaneGeometry, Scene, Vector3, WebGLRenderer,
 } from 'three';
 import type {
-  GameEvent, GameSnapshot, GuestId, GuestSnapshot, RoomId, ScreenId, Settings, SignalState, WorldView,
+  GameEvent, GameSnapshot, GuestId, GuestSnapshot, RoomId, ScreenId, Settings, SignalState, StudyState, WorldView,
 } from '../shared/contracts.ts';
 import { Actor, type ActorEffect, type Ball, type FrameInfo } from './actor.ts';
-import { COLUMN_PITCH, GUESTS, KEEPSAKES, ROOMS, slotOf, type ModelName } from './assetContract.ts';
+import { COLUMN_PITCH, GUESTS, KEEPSAKES, ROOMS, slotOf, SNOWMAN_PARTS, type ModelName } from './assetContract.ts';
 import { loadModels, type ModelSource } from './assets.ts';
 import { bakeRigid, disposeTree } from './bake.ts';
 import { CameraRig } from './camera.ts';
+import { CLOCK_SPOT, FORT_SPOT, SLED_SPOT, SnowPlay, SNOWMAN_SCALE, SNOWMAN_SPOTS, THUD_AT, type Load, type PlayPose } from './snowPlay.ts';
+import { BUILT_FROM, BUILT_OVER, dueShare, heftFor, roundLength, SnowBuild } from './snowBuild.ts';
 import { createClayMaterial, createSharedUniforms, type ClayMaterial } from './materials.ts';
 import { clamp, clamp01, damp, heartbeat, mix, ramp, Rng, TAU } from './mathx.ts';
 import { Rig } from './rig.ts';
@@ -21,6 +23,7 @@ import { Sky } from './sky.ts';
 type Clay = Mesh<BufferGeometry, ClayMaterial>;
 
 const GROUND_Y = -0.2;
+const CLOCK_SCALE = 1.3;
 const HONEY = new Color('#ffb765');
 const NIGHT_HORIZON = new Color('#4a5480');
 const DAWN_HORIZON = new Color('#ffd3a4');
@@ -56,6 +59,50 @@ function smoothGround(rng: Rng): BufferGeometry {
   plane.deleteAttribute('uv');
   plane.computeVertexNormals();
   return plane;
+}
+
+interface Snowman {
+  parts: Clay[];
+  home: Vector3;
+  turn: number;
+  build: SnowBuild;
+  /** Amount of snow that is shown; it follows the build softly. */
+  snow: number;
+  shadowed: number;
+  shadowedParts: number;
+}
+interface Flying { load: Load; from: Vector3; to: Vector3; t: number; yaw: number; size: number; stuck: boolean }
+
+/** A wind-blown drift: steep on one side, long and soft on the other. */
+function snowDrift(radius: number, height: number): BufferGeometry {
+  const rings = 14;
+  const around = 40;
+  const position: number[] = [0, height, 0];
+  const index: number[] = [];
+  for (let r = 1; r <= rings; r++) {
+    for (let k = 0; k < around; k++) {
+      const a = (k / around) * TAU;
+      const f = r / rings;
+      const long = 1 + 0.3 * Math.cos(a - 0.5) + 0.07 * Math.sin(a * 3 + 1);
+      const soft = (1 - f * f) ** 2 * (1 + 0.12 * Math.sin(a * 2 + f * 5));
+      position.push(Math.cos(a) * radius * f * long, height * soft - 0.05 * f, Math.sin(a) * radius * f * 0.8 * long);
+      const here = 1 + (r - 1) * around + k;
+      const side = 1 + (r - 1) * around + ((k + 1) % around);
+      if (r === 1) index.push(0, side, here);
+      else index.push(here - around, side, here, here - around, side - around, side);
+    }
+  }
+  const n = position.length / 3;
+  const color = new Float32Array(n * 4);
+  const surface = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) { color.set([0.8, 0.87, 0.97, 1], i * 4); surface.set([0, 0, 0, 0.9], i * 4); }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(new Float32Array(position), 3));
+  g.setAttribute('color', new BufferAttribute(color, 4));
+  g.setAttribute('surface', new BufferAttribute(surface, 4));
+  g.setIndex(index);
+  g.computeVertexNormals();
+  return g;
 }
 
 function heightAt(ground: BufferGeometry, x: number, z: number): number {
@@ -139,6 +186,20 @@ export class InnWorld implements WorldView {
   private readonly level = new Float32Array(6).fill(0.8);
   private readonly roomGlow = new Float32Array(6);
   private readonly title = titleSnapshot();
+  private readonly yard = titleSnapshot();
+  private study: StudyState = { phase: 'ready', running: false, progress: 0, remainingS: 1500, round: 1 };
+  private play: SnowPlay | null = null;
+  private readonly studyThings: Clay[] = [];
+  private clockHand: Clay | null = null;
+  private handAngle = 0;
+  private readonly snowmen: Snowman[] = [];
+  /** Snow in paws or freshly pressed on, and one spare of each finished part to carry. */
+  private readonly lumps: Clay[] = [];
+  private readonly extras: Clay[] = [];
+  private flying: Flying[] = [];
+  private freshYard = true;
+  private finished = false;
+  private readonly snowballs: Clay[] = [];
   private readonly frame: FrameInfo = {
     time: 0, dt: 0, screen: 'title', reduced: false, frozen: false, camera: this.rig.camera.position,
   };
@@ -217,6 +278,7 @@ export class InnWorld implements WorldView {
     if (this.disposed) return;
     this.buildInn(models.inn);
     this.buildProps(models.props);
+    this.buildStudy(models.study);
     for (const id of GUESTS) this.buildGuest(id, models);
     onProgress(0.95);
     this.actors.forEach((a) => { a.rig.visible = true; });
@@ -335,6 +397,45 @@ export class InnWorld implements WorldView {
     disposeTree(props);
   }
 
+  private buildStudy(study: Object3D): void {
+    const take = (name: string): BufferGeometry => {
+      const node = study.getObjectByName(name)!;
+      node.updateWorldMatrix(true, true);
+      return bakeRigid(node, node.matrixWorld.clone().invert());
+    };
+    const put = (geometry: BufferGeometry, x: number, z: number, turn = 0): Clay => {
+      const mesh = this.solid(geometry);
+      mesh.position.set(x, this.groundUnder(x, z) - 0.02, z);
+      mesh.rotation.y = turn;
+      mesh.visible = false;
+      return mesh;
+    };
+    const clock = put(take('StudyClock'), CLOCK_SPOT.x, CLOCK_SPOT.z, 0.12);
+    const anchor = study.getObjectByName('ClockAnchor')!.position;
+    const hand = this.solid(take('ClockHand'), this.clay, false);
+    clock.add(hand);
+    hand.position.copy(anchor);
+    this.clockHand = hand;
+    // A quarter of it is under the snow, and the wind has leaned it over a little.
+    const box = clock.geometry.boundingBox!;
+    clock.scale.setScalar(CLOCK_SCALE);
+    clock.position.y -= (box.max.y - box.min.y) * CLOCK_SCALE * 0.25;
+    clock.rotation.z = 0.12;
+    this.studyThings.push(put(snowDrift(1.35, 0.72), CLOCK_SPOT.x + 0.05, CLOCK_SPOT.z + 0.1), clock, put(take('Sled'), SLED_SPOT.x, SLED_SPOT.z, -0.5), put(take('SnowFort'), FORT_SPOT.x, FORT_SPOT.z, -0.35));
+    const parts = SNOWMAN_PARTS.map(take);
+    SNOWMAN_SPOTS.forEach((p, i) => {
+      const turn = [0, -0.25, 0.3, -0.4][i]!;
+      const mine = parts.map((g) => put(g, p.x, p.z, turn));
+      this.snowmen.push({ parts: mine, home: mine[0]!.position.clone(), turn, build: new SnowBuild(), snow: 0, shadowed: -1, shadowedParts: 0 });
+    });
+    const ball = take('Snowball');
+    for (let i = 0; i < 3; i++) this.snowballs.push(put(ball, 0, 0));
+    for (let i = 0; i < 10; i++) this.lumps.push(put(ball, 0, 0));
+    for (const g of parts.slice(3)) this.extras.push(put(g, 0, 0));
+    for (const m of [...this.snowballs, ...this.lumps, ...this.extras]) m.castShadow = false;
+    disposeTree(study);
+  }
+
   private buildGuest(id: GuestId, models: Record<ModelName, Object3D>): void {
     const rig = new Rig(id, models[id], this.shared);
     let ball: Ball | null = null;
@@ -402,12 +503,28 @@ export class InnWorld implements WorldView {
 
   setScreen(screen: ScreenId): void {
     if (screen === this.screen) return;
-    const cut = screen === 'morning' || this.screen === 'morning';
+    const cut = screen === 'morning' || this.screen === 'morning' || screen === 'snowday' || this.screen === 'snowday';
     this.screen = screen;
+    const yard = screen === 'snowday';
+    this.play = yard ? new SnowPlay((Math.random() * 1e9) | 0) : null;
+    this.study = { phase: 'ready', running: false, progress: 0, remainingS: 1500, round: 1 };
+    for (const mesh of this.studyThings) mesh.visible = yard;
+    for (const s of this.snowmen) { s.snow = 0; s.build.clear(); for (const p of s.parts) p.visible = false; }
+    for (const m of [...this.snowballs, ...this.lumps, ...this.extras]) m.visible = false;
+    this.flying = [];
+    this.freshYard = true;
+    this.finished = false;
+    this.shadowDawn = -1;
     if (cut) this.rig.snap();
   }
   setSettings(s: Settings): void { this.settings = { ...s }; }
   setSkyline(values: readonly number[]): void { this.sky.setSkyline(values); }
+  setStudy(study: StudyState): void {
+    // After the last round there is no break, so this is the only sign that it was finished.
+    if (study.phase === 'ready' && this.study.phase === 'focus') this.finished = this.study.progress > 0.97;
+    if (study.phase !== 'ready') this.finished = false;
+    this.study = { ...study };
+  }
   setHover(target: { guest?: GuestId; room?: RoomId; door?: boolean } | null): void { this.hover = target; }
 
   render(snapshot: GameSnapshot | null, signal: SignalState, dtS: number): void {
@@ -418,7 +535,7 @@ export class InnWorld implements WorldView {
     const dt = clamp(dtS, 0, 0.05);
     this.time += dt;
     const onStage = this.screen === 'night' || this.screen === 'lightsOut' || this.screen === 'morning';
-    const shown = snapshot && onStage ? snapshot : this.animateTitle(signal);
+    const shown = this.play ? this.playOutside(this.play, dt) : snapshot && onStage ? snapshot : this.animateTitle(signal);
     this.snapshot = shown;
 
     const f = this.frame;
@@ -433,10 +550,13 @@ export class InnWorld implements WorldView {
     for (const actor of this.list) {
       let state: GuestSnapshot | null = null;
       for (const g of shown.guests) if (g.id === actor.id) state = g;
-      if (state) actor.update(state, f, shown.attending === actor.id, index++, count);
+      const play = this.play?.mates.find((m) => m.id === actor.id) ?? null;
+      if (play) actor.lowerTo(this.groundUnder(play.x, play.z));
+      if (state) actor.update(state, f, shown.attending === actor.id, index++, count, play);
       else if (actor.present) actor.hide();
     }
 
+    if (this.play) this.updateLoads(this.play, dt);
     this.aim(shown);
     this.rig.update(dt, this.time, f.reduced);
     // Narrow windows push the camera far back; the inn itself must stay clear of the fog.
@@ -447,6 +567,202 @@ export class InnWorld implements WorldView {
     this.moveBlankets(shown, dt);
     this.decorate(signal, dt);
     this.draw();
+  }
+
+  /** Snow Day. The guests follow their own ideas; the clock and the snowmen follow the timer. */
+  private playOutside(play: SnowPlay, dt: number): GameSnapshot {
+    const { study } = this;
+    const cam = this.rig.camera.position;
+    play.camera.x = cam.x;
+    play.camera.z = cam.z;
+    this.updateSnowmen(play, dt);
+    play.update(dt, study, this.settings.reducedMotion);
+    for (const e of play.drain()) {
+      const a = this.actors.get(e.guest)!;
+      if (e.type === 'place') { this.release(play.mates.find((m) => m.id === e.guest)!, e.load); continue; }
+      if (e.type === 'thud' || e.type === 'popOut') {
+        this.sprites.burst(SMOKE, e.type === 'thud' ? 9 : 14, a.position.x, a.position.y + 0.25, a.position.z + 0.2, 0.75, 0.14, 0.96, 0.97, 1);
+        if (e.type === 'popOut') this.above(e.guest, STAR, 5, 0.07, 1, 0.84, 0.4);
+        continue;
+      }
+      if (e.type === 'cheer') { a.cheer(0.8); this.above(e.guest, HEART, 2, 0.06, 1, 0.6, 0.5); continue; }
+      this.sprites.burst(SMOKE, 6, a.position.x, a.position.y + a.rig.metrics.height * (e.type === 'hit' ? 0.7 : 0.15), a.position.z + 0.15, 0.5, 0.1, 0.96, 0.97, 1);
+      if (e.type === 'hit') a.cheer(1.3);
+    }
+    this.snowballs.forEach((mesh, i) => {
+      const b = play.balls[i]!;
+      mesh.visible = b.live;
+      mesh.position.set(b.x, b.y + GROUND_Y, b.z);
+      mesh.rotation.x += dt * 9;
+    });
+    // One turn is an hour, like a kitchen timer: set to 25 minutes it points at the 5 and runs back to 12.
+    const goal = -(study.remainingS / 3600) * TAU;
+    this.handAngle += (goal - this.handAngle) * (1 - Math.exp(-7 * dt));
+    this.clockHand!.rotation.z = this.handAngle;
+    const s = this.yard;
+    for (const g of s.guests) {
+      const m = play.mates.find((p) => p.id === g.id)!;
+      g.room = null;
+      g.uncurl = m.uncurl;
+      g.mirror.smile = m.smile;
+      g.mirror.surprise = m.surprise;
+      g.mirror.breath = 0.5 - 0.5 * Math.cos(this.time * 1.5 + m.size * 9);
+      g.giggling = m.laughS > 0 && !m.moving;
+      g.gag = m.action === 'copter' && !m.moving ? { index: 0, t: m.t } : null;
+    }
+    return s;
+  }
+
+  // ---------- building snowmen ----------
+
+  /** Shows one snowman as it is. The three balls grow where they lie, each on top of the one below. */
+  private showSnowman(s: Snowman): void {
+    let top = 0;
+    s.parts.forEach((mesh, i) => {
+      const box = mesh.geometry.boundingBox!;
+      const k = i < 3 ? ramp(BUILT_FROM[i]!, BUILT_FROM[i]! + BUILT_OVER[i]!, s.snow) : s.build.placed.has(i) ? 1 : 0;
+      mesh.visible = k > 0.005;
+      const size = SNOWMAN_SCALE * (i < 3 ? mix(0.3, 1, Math.cbrt(k)) : 1);
+      mesh.scale.setScalar(size);
+      mesh.position.set(s.home.x, s.home.y + (i > 0 && i < 3 ? top - box.min.y * size : 0), s.home.z);
+      mesh.rotation.y = s.turn;
+      // The next ball sits a little inside this one, exactly as deep as in the finished snowman.
+      const next = s.parts[i + 1]?.geometry.boundingBox;
+      if (i < 2 && next) top = mesh.position.y - s.home.y + box.max.y * size - (box.max.y - next.min.y) * SNOWMAN_SCALE;
+    });
+    if (Math.abs(s.snow - s.shadowed) > 0.012 || s.build.placed.size !== s.shadowedParts) {
+      s.shadowed = s.snow;
+      s.shadowedParts = s.build.placed.size;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
+  /** The timer says how far the snowman may be; the guests' own hands bring it there. */
+  private updateSnowmen(play: SnowPlay, dt: number): void {
+    const { study } = this;
+    const now = (study.round - 1) % SNOWMAN_SPOTS.length;
+    play.need = null;
+    if (study.phase !== 'ready' || this.finished) {
+      const total = roundLength(study);
+      const due = dueShare(study);
+      const carried = new Set<Load>(this.flying.filter((f) => !f.stuck).map((f) => f.load));
+      for (const m of play.mates) if (m.holding !== null) carried.add(m.holding);
+      this.snowmen.forEach((s, i) => {
+        const done = i < now || (i === now && study.phase !== 'focus');
+        const share = done ? 1 : i === now ? due : 0;
+        if (share === 0) { s.build.clear(); s.snow = 0; }
+        // Opened in the middle of a session: start from what should be there.
+        if (this.freshYard) { s.build.jump(share); s.snow = s.build.snow; }
+        if (share > 0) {
+          const popped = s.build.catchUp(share, total, done);
+          if (popped.length > 0) this.sprites.burst(SMOKE, 8, s.home.x, s.home.y + 1.5, s.home.z + 0.5, 0.4, 0.1, 0.96, 0.97, 1);
+        }
+        s.snow = Math.min(s.build.snow, s.snow + Math.max(0.02, (s.build.snow - s.snow) * 2.2) * dt);
+        this.showSnowman(s);
+      });
+      if (study.phase === 'focus') {
+        play.need = this.snowmen[now]!.build.need(due, carried);
+        play.heft = heftFor(total);
+      }
+      this.freshYard = false;
+    }
+    play.setSnowmen(this.snowmen.filter((s) => s.snow > 0.01).length, now);
+  }
+
+  /** Where a guest holds its load: hugged in front of the chest, or over the head when it is too big for that. */
+  private paws(a: Actor, m: PlayPose, out: Vector3): Vector3 {
+    const { height, body, head } = a.rig.metrics;
+    const r = m.holding === null || m.holding === 'snow' ? 0.12 * m.bulk : 0.14;
+    if (m.overhead) return out.set(a.headWorld.x, a.headWorld.y + (head.max.y - head.min.y) * 0.72 + r * 0.82, a.headWorld.z);
+    const reach = body.max.z * 0.9 + r * 0.55;
+    return out.set(a.headWorld.x + Math.sin(a.yaw) * reach, a.headWorld.y - height * 0.06, a.headWorld.z + Math.cos(a.yaw) * reach);
+  }
+
+  private updateLoads(play: SnowPlay, dt: number): void {
+    const target = this.snowmen[(this.study.round - 1) % SNOWMAN_SPOTS.length]!;
+    for (const mesh of this.lumps) mesh.visible = false;
+    for (const mesh of this.extras) mesh.visible = false;
+    let used = 0;
+    const show = (load: Load, at: Vector3, yaw: number, size: number): void => {
+      const mesh = load === 'snow' ? this.lumps[used++] : this.extras[load - 3];
+      if (!mesh) return;
+      mesh.visible = true;
+      mesh.scale.setScalar(size);
+      mesh.rotation.y = yaw;
+      const c = load === 'snow' ? this.w.set(0, 0, 0) : mesh.geometry.boundingBox!.getCenter(this.w).multiplyScalar(size);
+      const x = c.x * Math.cos(yaw) + c.z * Math.sin(yaw);
+      const z = c.z * Math.cos(yaw) - c.x * Math.sin(yaw);
+      mesh.position.set(at.x - x, at.y - c.y, at.z - z);
+    };
+    for (const m of play.mates) {
+      if (m.holding === null) continue;
+      const a = this.actors.get(m.id)!;
+      const size = m.holding === 'snow' ? m.bulk : SNOWMAN_SCALE * 0.9;
+      const at = this.paws(a, m, this.v);
+      if (m.action === 'buried') {
+        // Up it goes, and down on top: only paws and ears look out until the guest bursts free.
+        const r = 0.12 * size;
+        const fall = ramp(0.03, THUD_AT, m.t);
+        const tall = a.rig.metrics.height;
+        // Small guests vanish under it. Bramble is too big for that: it sits on his tummy.
+        const pinned = r < tall * 0.36;
+        const lying = this.w.set(m.x, this.groundUnder(m.x, m.z) + (pinned ? tall * 0.4 + r * 0.7 : r * 0.62), m.z - tall * (pinned ? 0.02 : 0.24));
+        at.lerp(lying, fall);
+        at.y += Math.sin(Math.PI * fall) * 0.45;
+        const under = m.t > THUD_AT ? 1 : 0;
+        const wriggle = under * 0.035 * Math.sin(this.time * 17) * (this.settings.reducedMotion ? 0 : 1);
+        show('snow', at, a.yaw, size);
+        const mesh = this.lumps[used - 1];
+        mesh?.scale.set(size * (1 + 0.22 * under + wriggle), size * (1 - 0.2 * under - wriggle), size * (1 + 0.15 * under));
+        continue;
+      }
+      show(m.holding, at, a.yaw, size);
+    }
+    for (const f of this.flying) {
+      f.t += dt / (f.stuck ? 5 : 0.42);
+      const t = clamp01(f.t);
+      if (f.stuck) {
+        // Pressed on: it slowly becomes part of the ball.
+        show('snow', f.to, f.yaw, f.size * (1 - ramp(0.35, 1, t)) + 0.01);
+        continue;
+      }
+      this.v.lerpVectors(f.from, f.to, t);
+      this.v.y += Math.sin(Math.PI * t) * 0.22;
+      show(f.load, this.v, mix(f.yaw, target.turn, f.load === 'snow' ? 0 : t), mix(f.size, f.load === 'snow' ? f.size : SNOWMAN_SCALE, t));
+      if (f.t < 1) continue;
+      this.sprites.burst(SMOKE, 5, f.to.x, f.to.y, f.to.z + 0.1, 0.35, 0.09, 0.96, 0.97, 1);
+      if (f.load === 'snow') {
+        target.build.press('snow', dueShare(this.study));
+        f.stuck = true;
+        f.t = 0;
+      } else target.build.press(f.load, 1);
+    }
+    this.flying = this.flying.filter((f) => f.t < 1);
+  }
+
+  private release(m: PlayPose & { id: GuestId }, load: Load): void {
+    const s = this.snowmen[(this.study.round - 1) % SNOWMAN_SPOTS.length]!;
+    const a = this.actors.get(m.id)!;
+    const from = this.paws(a, m, new Vector3());
+    const size = load === 'snow' ? m.bulk : SNOWMAN_SCALE * 0.9;
+    const to = new Vector3();
+    if (load === 'snow') {
+      // Onto the ball that is growing now, on the side where the guest stands, as high as it can reach.
+      const growing = s.snow < BUILT_FROM[1]! ? 0 : s.snow < BUILT_FROM[2]! ? 1 : 2;
+      const mesh = s.parts[growing]!;
+      const box = mesh.geometry.boundingBox!;
+      const k = Math.max(mesh.scale.x, 0.45 * SNOWMAN_SCALE);
+      const r = ((box.max.x - box.min.x) / 2) * k;
+      const middle = mesh.visible ? mesh.position.y + ((box.min.y + box.max.y) / 2) * k : s.home.y + r * 0.6;
+      const side = Math.atan2(from.x - s.home.x, from.z - s.home.z) + this.rng.range(-0.5, 0.5);
+      const up = this.rng.range(0.1, 0.9);
+      to.set(s.home.x + Math.sin(side) * Math.cos(up) * r * 0.92, middle + Math.sin(up) * r * 0.92, s.home.z + Math.cos(side) * Math.cos(up) * r * 0.92);
+    } else {
+      const c = s.parts[load]!.geometry.boundingBox!.getCenter(to).multiplyScalar(SNOWMAN_SCALE);
+      to.set(s.home.x + c.x * Math.cos(s.turn) + c.z * Math.sin(s.turn), s.home.y + c.y, s.home.z + c.z * Math.cos(s.turn) - c.x * Math.sin(s.turn));
+    }
+    this.flying.push({ load, from, to, t: 0, yaw: a.yaw, size, stuck: false });
+    if (this.flying.length > 7) this.flying.shift();
   }
 
   /** The title guests breathe and smile on their own; during setup they already copy the player. */
@@ -470,6 +786,7 @@ export class InnWorld implements WorldView {
   private aim(s: GameSnapshot): void {
     const aspect = this.width / this.height;
     if (this.screen === 'morning') { this.rig.morning(aspect); return; }
+    if (this.screen === 'snowday') { this.rig.study(aspect); return; }
     let busy = false;
     for (const g of s.guests) if (g.phase === 'choosing' || (g.phase === 'walking' && g.id === s.attending)) busy = true;
     const actor = s.attending ? this.actors.get(s.attending) : undefined;
@@ -499,7 +816,7 @@ export class InnWorld implements WorldView {
   }
 
   private light(s: GameSnapshot, signal: SignalState, dt: number): void {
-    const morning = this.screen === 'morning';
+    const morning = this.screen === 'morning' || this.screen === 'snowday';
     this.dawn = damp(this.dawn, morning ? 1 : 0, morning ? 0.9 : 3, dt);
     if (morning && this.dawn > 0.995) this.dawn = 1;
     const d = this.dawn;
@@ -557,7 +874,7 @@ export class InnWorld implements WorldView {
     this.sky.horizon.setRGB(mix(0.29, 1, d), mix(0.33, 0.83, d), mix(0.50, 0.64, d));
     this.sky.update(this.time, d, dt);
     this.snow.material.uniforms.uTime!.value = this.time;
-    this.snow.material.uniforms.uAmount!.value = (this.settings.reducedMotion ? 0.4 : 1) * mix(1, 0.25, d);
+    this.snow.material.uniforms.uAmount!.value = (this.settings.reducedMotion ? 0.4 : 1) * mix(1, this.play ? 0.7 : 0.25, d);
     for (let i = 0; i < 6; i++) u.uOccluder.value[i]!.set(0, -50, 0, 0.01);
     for (const a of this.list) {
       if (!a.present || a.position.z > 0.1 || a.position.z < -2.6) continue;
@@ -668,6 +985,12 @@ export class InnWorld implements WorldView {
       }
     }
     const morning = this.screen === 'morning';
+    if (this.play) {
+      for (const m of this.play.mates) {
+        const h = this.actors.get(m.id)!.rig.metrics.height;
+        s.put(SHADOW, m.x + 0.1, this.groundUnder(m.x, m.z) + 0.03, m.z, h * (0.56 - Math.min(0.16, m.lift * 0.3)), 0.30, 0.26, 0.44, 0.75, 0, 0, 0);
+      }
+    }
     let k = 0;
     for (const a of this.list) {
       const keep = this.keepsakes.get(a.id)!;
@@ -684,7 +1007,7 @@ export class InnWorld implements WorldView {
           s.put(SHADOW, kx, keep.position.y + 0.02, kz, 0.24, 0.30, 0.26, 0.44, 0.4, 0, 0, 0);
         }
         k++;
-      } else if (!morning && a.present && a.walking && a.position.z > 0.15) {
+      } else if (!morning && !this.play && a.present && a.walking && a.position.z > 0.15) {
         s.put(SHADOW, a.position.x, a.position.y + 0.03, a.position.z, a.rig.metrics.height * 0.4, 0.05, 0.07, 0.16, 0.45, 0, 0, 0);
       }
     }
@@ -717,7 +1040,7 @@ export class InnWorld implements WorldView {
   }
 
   pick(x: number, y: number): { guest?: GuestId; room?: RoomId; door?: boolean } | null {
-    if (!this.stage) return null;
+    if (!this.stage || this.play) return null;
     let best: GuestId | null = null;
     let near = Infinity;
     for (const a of this.list) {

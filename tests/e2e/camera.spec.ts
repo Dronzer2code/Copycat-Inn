@@ -75,7 +75,7 @@ test('Stop also works above the pause card', async ({ page }) => {
 });
 
 for (const [reason, title] of [
-  ['auth', 'Presage did not accept the key'], ['unsupported', 'Camera play cannot run on this computer'], ['credits', 'The key has run out of credits'], ['low-fps', 'The picture is too choppy'],
+  ['auth', 'Presage did not accept the key'], ['unsupported', 'Camera play cannot run on this computer'], ['credits', 'The key has run out of credits'], ['low-fps', 'This computer is very busy'],
 ] as const) {
   test(`backend failure: ${reason}`, async ({ page }) => {
     // The shared contract has no code for an unsupported computer yet.

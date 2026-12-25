@@ -11,6 +11,7 @@ import { defaultSave, isUnlocked, nextNight, SKYLINE_SAMPLES } from './save.ts';
 import { GUEST_NAMES, Guide, ROOM_NAMES } from './guide.ts';
 import { canMove } from './screens.ts';
 import { STEP_S, Stepper } from './stepper.ts';
+import { StudyClock } from './study.ts';
 
 export interface AppDeps {
   hub: SignalHub;
@@ -19,7 +20,7 @@ export interface AppDeps {
   audio: AudioView;
   ui: UiPort;
   store: SaveStore;
-  /** Test-only multiplier for simulated input. Always 1 for a real camera. */
+  /** Test-only multiplier for simulated input and the Snow Day timer. Always 1 for a real camera. */
   speed: number;
   now: () => number;
   seed: () => number;
@@ -27,7 +28,13 @@ export interface AppDeps {
   reload: () => void;
   /** Runs `fn` once after `ms`, also in a hidden tab, where animation frames stop. Returns a cancel function. */
   later: (ms: number, fn: () => void) => () => void;
+  /** Runs `fn` again and again, also in a hidden tab. Returns a cancel function. */
+  every: (ms: number, fn: () => void) => () => void;
+  /** Milliseconds since 1970, right even after the computer slept. */
+  wall: () => number;
   cameraSupported: boolean;
+  /** The online copy has no server for the camera, so it is for paws only. */
+  online?: boolean;
 }
 
 const SETTLE_S = 2.6;
@@ -44,7 +51,7 @@ const CAUGHT_GAP_S = 2.5;
 
 const FAILURES: readonly FailureReason[] = [
   'no-key', 'auth', 'credits', 'network', 'no-camera', 'camera-busy', 'low-fps', 'metric-not-authorized', 'unknown', 'denied', 'no-picture',
-  'browser', 'unsupported',
+  'browser', 'unsupported', 'slow-camera', 'online',
 ];
 
 export function failureReason(error: unknown): FailureReason {
@@ -90,6 +97,9 @@ export class App {
   private cancelAway: (() => void) | null = null;
   private readonly breathSources = new Set<'camera' | 'paw'>();
   private cameraTicket = 0;
+  private study: StudyClock;
+  /** Set while the Snow Day screen is open and the game is healthy. */
+  private stopStudyClock: (() => void) | null = null;
   private gagRunning = false;
   /** A miss and a success in the same step means the point was a gift. */
   private copyMissed = false;
@@ -104,12 +114,15 @@ export class App {
     this.night = nextNight(this.save);
     this.lastFrameMs = deps.now();
     this.pawClockMs = this.lastFrameMs;
+    this.study = new StudyClock(this.save.study, deps.speed, deps.wall());
   }
 
   start(): void {
     this.applySettings();
     this.showSavedSkyline();
     this.go('title', true);
+    // A reload in the middle of a session comes back to it.
+    if (this.study.view === 'offer') this.openSnowDay();
   }
 
   setHealth(health: { hasKey: boolean } | null): void {
@@ -151,8 +164,9 @@ export class App {
     if (this.setup && this.screen === 'setup' && !this.dialog) this.stepSetup(dtS);
 
     const signal = hub.state;
+    if (this.screen === 'snowday') this.stepStudy();
     const snapshot = this.nightRunning || this.screen === 'morning' ? sim.snapshot : null;
-    view.render(snapshot, signal, this.paused ? 0 : dtS);
+    view.render(snapshot, signal, this.paused && this.screen !== 'snowday' ? 0 : dtS);
     audio.update(snapshot, signal, dtS);
     this.showSource();
     if (this.screen === 'night') this.presentNight(sim.snapshot, signal);
@@ -163,7 +177,7 @@ export class App {
     const { hub, ui } = this.d;
     const signal = hub.state;
     const cameraOn = hub.stream !== null || (signal.source === 'camera' && signal.tracking !== 'off');
-    ui.setSource(cameraOn ? 'camera' : signal.source === 'paw' ? 'paw' : 'none', signal);
+    ui.setSource(cameraOn ? 'camera' : signal.source === 'paw' ? 'paw' : 'none', signal, { dim: cameraOn && hub.dim === true, gain: hub.gain ?? 1 });
   }
 
   private get paused(): boolean {
@@ -322,7 +336,8 @@ export class App {
     return {
       save: this.save, night: this.night, paw: this.d.hub.state.source === 'paw',
       stream: this.d.hub.stream, result: this.result, health: this.health,
-      cameraSupported: this.d.cameraSupported, nightWaits: this.nightRunning, breathFrom: this.breathFrom,
+      cameraSupported: this.d.cameraSupported, online: this.d.online === true, nightWaits: this.nightRunning, breathFrom: this.breathFrom,
+      study: this.study.model(this.d.wall()),
     };
   }
 
@@ -419,7 +434,7 @@ export class App {
   /** The only way to a camera. Whatever button leads here, the player reads the consent screen first. */
   private async startCamera(): Promise<void> {
     const { hub } = this.d;
-    if (!this.d.cameraSupported) return this.show({ kind: 'failure', reason: 'browser' });
+    if (!this.d.cameraSupported) return this.show({ kind: 'failure', reason: this.d.online ? 'online' : 'browser' });
     if (!this.agreed) {
       // A running night stays as it is behind the consent screen, with its Paw Mode input.
       this.show(null);
@@ -512,6 +527,65 @@ export class App {
     this.show(this.d.hub.state.source === 'none' ? { kind: 'cameraOff', away: false, then: 'night' } : { kind: 'pause' });
   }
 
+  // ---------- Snow Day ----------
+
+  /** No camera, no Paw Mode, nothing to catch: the guests only pretend to see the player here. */
+  private openSnowDay(): void {
+    if (!canMove(this.screen, 'snowday')) return;
+    this.cameraTicket++;
+    this.cameraWanted = false;
+    void this.quietStop();
+    this.go('snowday');
+    // Animation frames stop in a hidden tab, but the session does not.
+    this.stopStudyClock ??= this.d.every(1000, () => this.stepStudy());
+    this.stepStudy();
+  }
+
+  /** Returns true when a phase ended just now. */
+  private stepStudy(): boolean {
+    const { view, audio, ui } = this.d;
+    const now = this.d.wall();
+    const bell = this.study.tick(now);
+    const state = this.study.state(now);
+    view.setStudy(state);
+    if (bell) audio.setStudy(state, bell);
+    else audio.setStudy(state);
+    if (bell) this.studyMoved();
+    ui.setStudy(this.study.model(now));
+    return bell !== null;
+  }
+
+  /** Stores the session and says once what is on now. */
+  private studyMoved(): void {
+    this.d.store.write(this.save);
+    const m = this.study.model(this.d.wall());
+    if (this.dialog?.kind === 'endStudy' && (m.view !== 'running' || m.phase !== 'focus')) this.show(null);
+    const what = m.phase === 'focus' ? `Focus ${m.round} of ${m.settings.rounds}.` : 'Break time.';
+    this.d.ui.announce(m.view === 'done' ? 'The session is over.' : m.view !== 'running' ? 'The timer is ready to set.'
+      : m.welcomeBack ? `Welcome back. Next: ${what}` : m.running ? what : 'Paused.');
+  }
+
+  private changeStudy(change: (now: number) => boolean): void {
+    if (this.screen !== 'snowday') return;
+    // A phase that ended just before the click was meant by it, and is over already.
+    if (this.stepStudy() || !change(this.d.wall())) return;
+    this.studyMoved();
+    this.stepStudy();
+  }
+
+  private endStudy(): void {
+    const m = this.study.model(this.d.wall());
+    if (this.screen !== 'snowday' || m.view !== 'running') return;
+    if (m.phase === 'focus') this.show({ kind: 'endStudy' });
+    else this.changeStudy((now) => this.study.end(now));
+  }
+
+  private leaveSnowDay(): void {
+    this.stopStudyClock?.();
+    this.stopStudyClock = null;
+    if (this.screen === 'snowday') this.study.again();
+  }
+
   // ---------- setup ----------
 
   private nextStep(step: SetupStep): void {
@@ -574,7 +648,7 @@ export class App {
     switch (intent.type) {
       case 'playCamera':
         if (this.d.cameraSupported) this.go('consent');
-        else this.show({ kind: 'failure', reason: 'browser' });
+        else this.show({ kind: 'failure', reason: this.d.online ? 'online' : 'browser' });
         break;
       case 'agree':
         this.agreed = true;
@@ -628,6 +702,7 @@ export class App {
         const settings = this.save.settings;
         this.d.store.erase();
         this.save = { ...defaultSave(), settings };
+        this.study = new StudyClock(this.save.study, this.d.speed, this.d.wall());
         this.night = this.nightRunning ? this.night : 1;
         this.skyline = [];
         view.setSkyline(new Array<number>(SKYLINE_SAMPLES).fill(0));
@@ -646,6 +721,25 @@ export class App {
         break;
       case 'pawBlink': if (!this.paused) hub.pawBlink(); break;
       case 'holdEyes': this.holdingEyes = intent.on && this.screen === 'lightsOut' && !this.paused; break;
+      case 'snowday': this.openSnowDay(); break;
+      case 'studySet':
+        if (this.screen === 'snowday' && this.study.set(intent.patch)) {
+          this.d.store.write(this.save);
+          this.stepStudy();
+        }
+        break;
+      case 'studyStart': this.changeStudy((now) => this.study.start(now)); break;
+      case 'studyCarryOn': this.changeStudy((now) => this.study.carryOn(now)); break;
+      case 'studyToggle': this.changeStudy((now) => this.study.toggle(now)); break;
+      case 'studySkip': this.changeStudy((now) => this.study.skip(now)); break;
+      case 'studyEnd': this.endStudy(); break;
+      case 'studyEndNow':
+        if (this.dialog?.kind !== 'endStudy') break;
+        this.show(null);
+        this.changeStudy((now) => this.study.end(now));
+        break;
+      case 'studyKeep': if (this.dialog?.kind === 'endStudy') this.show(null); break;
+      case 'studyAgain': this.changeStudy(() => this.study.again()); break;
       case 'reload': this.d.reload(); break;
     }
   }
@@ -671,6 +765,7 @@ export class App {
     this.cameraWanted = false;
     this.setup = null;
     this.abandonNight();
+    this.leaveSnowDay();
     this.show(null);
     this.night = nextNight(this.save);
     this.showSavedSkyline();
@@ -700,6 +795,12 @@ export class App {
     this.cameraTicket++;
     this.cameraWanted = false;
     this.setup = null;
+    if (this.stopStudyClock) {
+      this.stopStudyClock();
+      this.stopStudyClock = null;
+      // The session itself is stored, and a reload offers to go on with it.
+      this.d.audio.setStudy({ ...this.study.state(this.d.wall()), running: false });
+    }
     void this.quietStop().then(() => this.showSource());
     this.show({ kind: 'fatal', detail });
   }
@@ -715,6 +816,10 @@ export class App {
 
   setHidden(hidden: boolean): void {
     this.hidden = hidden;
+    if (this.screen === 'snowday') {
+      if (this.stopStudyClock) this.stepStudy();
+      return;
+    }
     this.cancelAway?.();
     this.cancelAway = null;
     if (hidden) {
@@ -754,14 +859,26 @@ export class App {
     return g !== undefined && (g.phase === 'awake' || g.phase === 'drowsy');
   }
 
+  /** Snow Day has three keys: Space, Escape and M. */
+  private studyKey(code: string, down: boolean, repeat: boolean, onControl: boolean): boolean {
+    if (!down || repeat || this.dialog) return false;
+    if (code === 'KeyM') { this.act({ type: 'settings', patch: { muted: !this.save.settings.muted } }); return true; }
+    if (code !== 'Space' || onControl || this.study.view !== 'running') return false;
+    this.act({ type: 'studyToggle' });
+    return true;
+  }
+
   /** Paw Mode keys belong to the signal hub. Returns true when the key was used. `onControl` is true when a button or slider has the focus. */
   key(code: string, down: boolean, repeat: boolean, onControl: boolean): boolean {
     if (down && code === 'Escape' && !repeat) {
       if (this.dialog?.kind === 'settings') this.act({ type: 'closeSettings' });
       else if (this.dialog?.kind === 'pause') this.act({ type: 'resume' });
+      else if (this.dialog?.kind === 'endStudy') this.act({ type: 'studyKeep' });
+      else if (this.screen === 'snowday') { if (!this.dialog) this.endStudy(); }
       else this.pause();
       return true;
     }
+    if (this.screen === 'snowday') return this.studyKey(code, down, repeat, onControl);
     if (this.dialog || (this.screen !== 'night' && this.screen !== 'lightsOut')) return false;
     if (this.screen === 'lightsOut' && code === 'Space' && !onControl) {
       this.holdingEyes = down;

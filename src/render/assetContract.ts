@@ -1,12 +1,12 @@
 /** Names, morphs and budgets from docs/ART_DIRECTION.md. Also used by scripts/check-assets.mjs. */
 import type { GuestId, RoomId } from '../shared/contracts.ts';
 
-export type ModelName = 'inn' | 'props' | 'curl' | GuestId;
+export type ModelName = 'inn' | 'props' | 'study' | 'curl' | GuestId;
 
 export const GUESTS: readonly GuestId[] = ['pip', 'bramble', 'olive', 'tofu', 'mochi'];
 export const ROOMS: readonly RoomId[] = ['hearth', 'pantry', 'moon', 'quilt', 'attic'];
 export const MODELS: readonly ModelName[] = [
-  'inn', 'props', 'pip', 'curl', 'bramble', 'olive', 'tofu', 'mochi',
+  'inn', 'props', 'study', 'pip', 'curl', 'bramble', 'olive', 'tofu', 'mochi',
 ];
 
 /** Order used for every per-room uniform array. Column = index % 3, floor = index / 3. */
@@ -40,6 +40,11 @@ const guest = (height: number, ...extra: string[]): ModelSpec => ({
   height,
 });
 
+/** In building order. All share one origin on the ground. */
+export const SNOWMAN_PARTS = [
+  'SnowmanBase', 'SnowmanMiddle', 'SnowmanHead', 'SnowmanFace', 'SnowmanArms', 'SnowmanScarf', 'SnowmanHat',
+] as const;
+
 export const SPECS: Readonly<Record<ModelName, ModelSpec>> = {
   pip: guest(0.55),
   bramble: guest(1.25, 'CapTip'),
@@ -67,6 +72,12 @@ export const SPECS: Readonly<Record<ModelName, ModelSpec>> = {
     morphs: [],
     maxTriangles: 12000,
     maxBytes: 2 * 1024 * 1024,
+  },
+  study: {
+    nodes: ['StudyClock', 'ClockHand', 'ClockAnchor', ...SNOWMAN_PARTS, 'Snowball', 'Sled', 'SnowFort'],
+    morphs: [],
+    maxTriangles: 9000,
+    maxBytes: 400 * 1024,
   },
 };
 

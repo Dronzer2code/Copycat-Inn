@@ -53,6 +53,7 @@ Core idea: moods are contagious, including between neighbouring rooms.
 - R10. MUST pause progress and show a plain-language hint when tracking is lost. MUST NOT invent signal data.
 - R11. MUST have original music and sound with a mute control, and a reduced-motion setting.
 - R12. Characters MUST show a visible mirrored reaction within 250 ms of the game receiving a face signal.
+- R13. Snow Day: a non-interactive study mode with a Pomodoro timer, soft generated lofi, and the guests playing in the snow. MUST keep the camera off (owner request, 2026-12-25).
 
 ## CONSTRAINTS
 

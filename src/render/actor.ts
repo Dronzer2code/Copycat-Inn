@@ -4,6 +4,7 @@ import type { CopyFace, GuestId, GuestSnapshot, RoomId, ScreenId } from '../shar
 import { clamp, clamp01, damp, mix, pulse, ramp, Rng, SpringBank, TAU, wander, wrapAngle } from './mathx.ts';
 import type { Rig } from './rig.ts';
 import type { ClayMaterial } from './materials.ts';
+import type { PlayPose } from './snowPlay.ts';
 import { createWalkSample, type WalkPath } from './walkPath.ts';
 
 /** Pose channels. Angles in radians, relative to the authored rest pose. */
@@ -202,7 +203,8 @@ export class Actor {
     return this.phase === 'knocking';
   }
 
-  update(g: GuestSnapshot, f: FrameInfo, attended: boolean, groupIndex: number, groupCount: number): void {
+  /** `play`: outside on Snow Day, where SnowPlay decides place and action. */
+  update(g: GuestSnapshot, f: FrameInfo, attended: boolean, groupIndex: number, groupCount: number, play: PlayPose | null = null): void {
     const morning = f.screen === 'morning';
     if (g.phase === 'away' && !morning) {
       if (this.present) this.hide();
@@ -224,7 +226,31 @@ export class Actor {
     let air = 0;
     let climbing = false;
     this.walking = false;
-    if (morning) {
+    if (play) {
+      this.goal.set(play.x, this.floorY, play.z);
+      this.path = null;
+      this.pathRoom = null;
+      this.entering = null;
+      yawGoal = play.yaw;
+      // Whoever carries or builds turns a little to the audience, or its back would hide the snow.
+      if (play.holding !== null || play.action === 'place') yawGoal = Math.atan2(Math.sin(yawGoal), Math.cos(yawGoal) + 0.6);
+      if (play.moving) {
+        this.walking = true;
+        const rolling = play.uncurl < UNCURL_SWAP;
+        lift = rolling ? 0 : play.lift;
+        air = play.air;
+        planted = play.ground;
+        this.walk.lift = lift;
+        this.walk.hop = play.hop;
+        this.walk.distance = play.distance;
+        this.walk.yaw = play.yaw;
+        if (play.hop !== this.lastHop) {
+          this.lastHop = play.hop;
+          this.springs.kick(SQUASH, -1.2);
+          if (!rolling) this.effect('land', this);
+        }
+      }
+    } else if (morning) {
       this.stage.groupSpot(groupIndex, groupCount, this.goal);
       this.goal.y = this.floorY;
       this.path = null;
@@ -286,7 +312,7 @@ export class Actor {
         sit = 1;
       }
     }
-    const key = morning ? 'morning' : 'inn';
+    const key = play ? 'snow' : morning ? 'morning' : 'inn';
     const jump = !wasPresent || key !== this.stageKey;
     if (jump) {
       this.carry.set(0, 0, 0);
@@ -329,7 +355,8 @@ export class Actor {
     T[BODY_ROLL] = 0.025 * wander(time * 0.9, this.seed + 5) * live;
     T[TAIL_YAW] = 0.22 * wander(time * 1.6, this.seed + 8) * live;
     T[TAIL_CURL] = 0.18 * wander(time * 1.3, this.seed + 11) * live;
-    this.glance(f, attended || morning || f.screen === 'setup', awake);
+    const facing = play !== null && !play.moving && !['pat', 'scoop', 'place'].includes(play.action) && play.action !== 'throw' && play.action !== 'dive';
+    this.glance(f, attended || morning || f.screen === 'setup' || facing, awake, play ? this.yaw : 0);
     T[HEAD_YAW] = this.lookYaw * 0.78;
     T[BODY_YAW] = T[BODY_YAW]! + this.lookYaw * 0.22;
     T[HEAD_PITCH] = this.lookPitch;
@@ -407,6 +434,127 @@ export class Actor {
         T[HEAD_YAW] = T[HEAD_YAW]! * 0.5;
         T[SQUASH] = -0.07 * Math.sin(Math.PI * planted) * (1 - ramp(0, 0.05, air)) + 0.05 * up;
       }
+    } else if (play) {
+      const t = play.t;
+      const on = ramp(0, 0.12, t) * (1 - ramp(0.88, 1, t));
+      const waving = 2.05 + 0.4 * Math.sin((this.wave += dt * (5.4 + this.traits.energy * 2.5) * calm));
+      switch (play.action) {
+        case 'look':
+          T[HEAD_ROLL] = T[HEAD_ROLL]! + 0.2 * tilt * on;
+          T[BODY_PITCH] = 0.07 * on;
+          break;
+        case 'wave':
+          T[ARM_R_OUT] = 0.3 + on * waving;
+          T[BODY_ROLL] = T[BODY_ROLL]! + 0.06 * on;
+          break;
+        case 'cheer':
+          lift += h * 0.24 * Math.abs(Math.sin(time * 6.2 + this.seed)) * on * calm;
+          T[ARM_L_OUT] = 0.3 + 2.1 * on;
+          T[ARM_R_OUT] = 0.3 + on * waving;
+          break;
+        case 'sit':
+          T[LEG_FWD] = 1.32 * on;
+          T[ARM_L_FWD] = 0.45 * on;
+          T[ARM_R_FWD] = 0.45 * on;
+          T[Y] = -h * 0.1 * on;
+          T[ROLL] = T[ROLL]! + 0.05 * Math.sin(time * 1.5 + this.seed) * on * calm;
+          break;
+        case 'pat': {
+          const beat = Math.sin(time * 7.5 + this.seed) * on;
+          T[ARM_L_FWD] = 1.25 * on + 0.35 * beat;
+          T[ARM_R_FWD] = 1.25 * on - 0.35 * beat;
+          T[BODY_PITCH] = 0.16 * on;
+          T[HEAD_PITCH] = T[HEAD_PITCH]! + 0.08 * on;
+          T[SQUASH] = T[SQUASH]! + 0.03 * beat;
+          break;
+        }
+        case 'scoop': {
+          // Down on the paws, dig, then up again with an armful.
+          const down = pulse(0, 0.18, 0.6, 0.85, t);
+          const dig = Math.sin(time * 11 + this.seed) * down * calm;
+          T[BODY_PITCH] = 0.62 * down;
+          T[HEAD_PITCH] = T[HEAD_PITCH]! + 0.1 * down;
+          T[SQUASH] = T[SQUASH]! - 0.07 * down;
+          T[ARM_L_FWD] = 1.3 + 0.35 * dig - 0.35 * down;
+          T[ARM_R_FWD] = 1.3 - 0.35 * dig - 0.35 * down;
+          T[TAIL_YAW] = 0.3 * dig;
+          break;
+        }
+        case 'place': {
+          const reach = pulse(0.12, 0.42, 0.6, 0.85, t);
+          lift += h * 0.22 * Math.sin(Math.PI * ramp(0.3, 0.6, t)) * calm;
+          T[ARM_L_FWD] = 1.35 + 0.95 * reach;
+          T[ARM_R_FWD] = 1.35 + 0.95 * reach;
+          T[BODY_PITCH] = -0.08 * reach + 0.14 * pulse(0.55, 0.65, 0.75, 0.9, t);
+          T[HEAD_PITCH] = T[HEAD_PITCH]! - 0.2 * reach;
+          break;
+        }
+        case 'buried': {
+          // Trip, thud, wriggling feet, and out again with a shake.
+          const trip = pulse(0, 0.07, 0.13, 0.18, t);
+          const under = pulse(0.14, 0.18, 0.64, 0.7, t);
+          const kick = Math.sin(time * 15) * under * (0.4 + 0.6 * ramp(-0.2, 0.3, Math.sin(time * 2.7)));
+          const out = pulse(0.68, 0.72, 0.76, 0.84, t);
+          // Flat on its back with the feet towards the player, so they stick out of the snow.
+          T[PITCH] = 0.55 * trip - 1.5 * under;
+          T[Y] = h * 0.2 * under;
+          T[Z] = h * 0.42 * under;
+          T[ARM_L_OUT] = 2.2 * trip + under * (1.3 + 0.4 * kick) + 2 * out;
+          T[ARM_R_OUT] = 2.2 * trip + under * (1.3 - 0.4 * kick) + 2 * out;
+          T[LEG_SPLIT] = 0.75 * kick;
+          T[LEG_FWD] = 0.15 * under;
+          T[TAIL_YAW] = 0.5 * kick;
+          T[SQUASH] = -0.12 * under;
+          lift += h * 0.5 * Math.sin(Math.PI * ramp(0.67, 0.78, t));
+          T[HEAD_YAW] = 0.7 * Math.sin(time * 24) * pulse(0.78, 0.81, 0.88, 0.93, t);
+          T[HEAD_ROLL] = T[HEAD_ROLL]! + 0.2 * tilt * ramp(0.9, 0.96, t);
+          closed = Math.max(closed, pulse(0.78, 0.8, 0.88, 0.92, t));
+          break;
+        }
+        case 'throw': {
+          const wind = ramp(0, 0.3, t) * (1 - ramp(0.38, 0.46, t));
+          const fling = pulse(0.38, 0.46, 0.6, 0.9, t);
+          T[ARM_R_OUT] = 1.7 * wind + 0.4 * fling;
+          T[ARM_R_FWD] = -0.7 * wind + 2.1 * fling;
+          T[BODY_YAW] = -0.35 * wind + 0.3 * fling;
+          T[BODY_PITCH] = -0.1 * wind + 0.22 * fling;
+          break;
+        }
+        case 'flake': {
+          const leap = Math.sin(Math.PI * ramp(0.5, 0.66, t));
+          lift += h * 0.38 * leap * calm;
+          T[HEAD_PITCH] = -0.42 * on * (1 - ramp(0.68, 0.76, t));
+          T[ARM_L_OUT] = 0.5 * on + 1.5 * leap;
+          T[ARM_R_OUT] = 0.5 * on + 1.5 * leap;
+          break;
+        }
+        case 'dive': {
+          // The fox pounce: crouch, leap, and nose first into the snow with a wagging tail.
+          const inside = pulse(0.2, 0.3, 0.74, 0.82, t);
+          lift += h * 0.95 * Math.sin(Math.PI * ramp(0.13, 0.3, t)) * calm;
+          T[SQUASH] = -0.18 * pulse(0, 0.08, 0.12, 0.15, t);
+          T[PITCH] = 1.3 * inside;
+          T[Y] = h * 0.06 * inside;
+          T[LEG_SPLIT] = 0.5 * Math.sin(time * 13) * inside * calm;
+          T[TAIL_YAW] = 0.6 * Math.sin(time * 12) * inside;
+          T[HEAD_YAW] = 0.6 * Math.sin(time * 26) * pulse(0.82, 0.85, 0.92, 0.97, t) * calm;
+          closed = Math.max(closed, inside);
+          break;
+        }
+        case 'flop': {
+          // A snow angel.
+          const down = pulse(0.05, 0.12, 0.88, 0.95, t);
+          const sweep = Math.sin(time * 2.6) * calm;
+          T[PITCH] = -1.36 * down;
+          T[Y] = h * 0.13 * down;
+          T[ARM_L_OUT] = down * (1.1 + 0.75 * sweep);
+          T[ARM_R_OUT] = down * (1.1 + 0.75 * sweep);
+          T[HEAD_PITCH] = 0.25 * down;
+          closed = Math.max(closed, down * ramp(-0.2, 0.2, Math.sin(time * 0.9)));
+          break;
+        }
+        default: break;
+      }
     } else if (g.phase === 'choosing' && !morning) {
       // Waiting to be given a room: hopeful, paw up, looking at the innkeeper.
       const beg = 0.5 + 0.5 * Math.sin(time * 5.2);
@@ -418,6 +566,26 @@ export class Actor {
       const on = ramp(-0.2, 0.4, Math.sin(time * 0.7 + this.seed * 2.1));
       T[groupIndex % 2 ? ARM_L_OUT : ARM_R_OUT] = 0.3 + on * (2.05 + 0.4 * Math.sin(this.wave));
       T[BODY_ROLL] = T[BODY_ROLL]! + on * 0.05 * (groupIndex % 2 ? -1 : 1);
+    }
+
+    if (play?.holding != null && play.overhead && play.action !== 'buried') {
+      // Like an ant with a crumb: arms up, knees soft, swaying under it.
+      const sway = Math.sin(time * 3.1 + this.seed) * play.strain * calm;
+      T[ARM_L_FWD] = 0;
+      T[ARM_R_FWD] = 0;
+      T[ARM_L_OUT] = 2.55;
+      T[ARM_R_OUT] = 2.55;
+      T[BODY_ROLL] = T[BODY_ROLL]! + 0.17 * sway;
+      T[ROLL] = T[ROLL]! - 0.07 * sway;
+      T[SQUASH] = T[SQUASH]! - 0.06 * play.strain;
+    } else if (play?.holding != null && play.action !== 'place' && play.action !== 'buried') {
+      // Both arms around the load, leaning back a little against its weight.
+      T[ARM_L_FWD] = 1.35;
+      T[ARM_R_FWD] = 1.35;
+      T[ARM_L_OUT] = 0.12;
+      T[ARM_R_OUT] = 0.12;
+      T[BODY_PITCH] = T[BODY_PITCH]! - 0.1 - 0.12 * play.strain;
+      T[BODY_ROLL] = T[BODY_ROLL]! + 0.12 * Math.sin(time * 3.1 + this.seed) * play.strain * calm;
     }
 
     // ---------- yawns ----------
@@ -616,7 +784,7 @@ export class Actor {
     this.anchorPoint.copy(this.position);
   }
 
-  private glance(f: FrameInfo, focus: boolean, awake: number): void {
+  private glance(f: FrameInfo, focus: boolean, awake: number, yaw: number): void {
     this.nextGlance -= f.dt;
     if (this.nextGlance < 0) {
       const lively = this.traits.energy;
@@ -627,7 +795,7 @@ export class Actor {
         const dx = f.camera.x - this.position.x;
         const dz = f.camera.z - this.position.z;
         const dy = f.camera.y - (this.position.y + this.rig.metrics.height * 0.75);
-        this.lookYaw = clamp(Math.atan2(dx, dz), -0.55, 0.55) * 0.8;
+        this.lookYaw = clamp(wrapAngle(Math.atan2(dx, dz) - yaw), -0.55, 0.55) * 0.8;
         this.lookPitch = clamp(-Math.atan2(dy, Math.hypot(dx, dz)), -0.25, 0.2) * 0.7;
       } else {
         this.lookYaw = this.rng.range(-0.6, 0.6) * wide;

@@ -3,7 +3,7 @@ import { TUNING } from '../sim/tuning.ts';
 import { NIGHT_GUESTS } from '../shared/contracts.ts';
 import type { GuestId, NightId, NightResult, RoomId, ScreenId, Settings, SignalState } from '../shared/contracts.ts';
 import type {
-  Dialog, FeedbackTone, Intent, LightsOutModel, Need, NightModel, PawInput, ScreenContext, SetupModel, UiPort,
+  Dialog, FeedbackTone, Intent, LightsOutModel, Need, NightModel, PawInput, ScreenContext, SetupModel, StudyModel, UiPort,
 } from '../app/ports.ts';
 import { GUEST_NAMES, neighbourNote, neighboursOf, ROOM_NAMES } from '../app/guide.ts';
 import { isUnlocked } from '../app/save.ts';
@@ -11,6 +11,7 @@ import { ICONS, KEEPSAKES, mirrorFace, portrait } from './art.ts';
 import type { IconName, Mood } from './art.ts';
 import { CONSENT, FAILURES, HILLS, NOT_MEDICAL, SETUP } from './copy.ts';
 import { h, setAttr, setText, setVar, svg } from './dom.ts';
+import { StudyPanel } from './study.ts';
 
 type Act = (intent: Intent) => void;
 const NIGHTS: readonly NightId[] = [1, 2, 3];
@@ -66,11 +67,13 @@ export class Ui implements UiPort {
   private readonly stage = h('main.stage', { tabindex: '-1' });
   private readonly modal = h('div.modal');
   private readonly badge = h('div.badge');
+  private gain = '1.0';
   private readonly toasts = h('div.toasts', { 'aria-hidden': 'true' });
   private readonly live = h('div.sr', { role: 'status', 'aria-live': 'polite' });
   private readonly dim = h('div.dim');
 
   private night: NightHud | null = null;
+  private study: StudyPanel | null = null;
   private setupView: { root: HTMLElement; update: (m: SetupModel, s: MediaStream | null) => void } | null = null;
   private lights: ((m: LightsOutModel) => void) | null = null;
   private postcardNote: HTMLElement | null = null;
@@ -84,9 +87,9 @@ export class Ui implements UiPort {
   constructor(root: HTMLElement, act: Act) {
     this.act = act;
     root.append(this.dim, this.stage, this.toasts, this.modal, this.badge, this.live);
-    // A clicked button would keep the focus and swallow Space, which is a breath in Paw Mode. Keyboard presses have detail 0.
+    // A clicked button would keep the focus and swallow Space, which is a breath in Paw Mode and Pause on a Snow Day. Keyboard presses have detail 0.
     root.addEventListener('click', (e) => {
-      if (this.night && e.detail > 0 && e.target instanceof Element) e.target.closest('button')?.blur();
+      if ((this.night || this.study?.running) && e.detail > 0 && e.target instanceof Element) e.target.closest('button')?.blur();
     });
     // The torn-paper edge used by .paper in style.css.
     root.append(svg('<svg width="0" height="0" aria-hidden="true" class="defs"><filter id="torn" x="-4%" y="-4%" width="108%" height="108%"><feTurbulence type="fractalNoise" baseFrequency=".014" numOctaves="2" seed="11"/><feDisplacementMap in="SourceGraphic" scale="11" xChannelSelector="R" yChannelSelector="G"/></filter></svg>'));
@@ -107,6 +110,8 @@ export class Ui implements UiPort {
 
   setScreen(screen: ScreenId, ctx: ScreenContext): void {
     this.night = null;
+    this.study?.dispose();
+    this.study = null;
     this.setupView = null;
     this.lights = null;
     this.postcardNote = null;
@@ -120,6 +125,7 @@ export class Ui implements UiPort {
       lightsOut: () => this.lightsOutScreen(),
       morning: () => this.morning(ctx),
       guestbook: () => this.guestbook(ctx),
+      snowday: () => (this.study = new StudyPanel(this.act, ctx.study, this.settings)).root,
     }[screen]();
     this.stage.replaceChildren(el);
     const first = el.querySelector<HTMLElement>('[data-first]');
@@ -129,7 +135,7 @@ export class Ui implements UiPort {
   }
 
   private title(ctx: ScreenContext): HTMLElement {
-    const camera = this.button('felt.berry.big', 'Play with my camera', { type: 'playCamera' }, 'camera', ctx.cameraSupported ? 'smile, blink and breathe' : 'needs Chrome or Edge');
+    const camera = this.button('felt.berry.big', 'Play with my camera', { type: 'playCamera' }, 'camera', ctx.online ? 'on your own computer' : ctx.cameraSupported ? 'smile, blink and breathe' : 'needs Chrome or Edge');
     camera.dataset['first'] = '';
     const nights = h('div.windows', { role: 'group', 'aria-label': 'Choose a night' });
     for (const n of NIGHTS) {
@@ -145,7 +151,8 @@ export class Ui implements UiPort {
       h('div.title-col', null,
         h('h1', null, logo()),
         h('p.tagline', null, 'Five sleepless animals. They catch whatever your face and breath do.'),
-        h('div.choices', null, camera, this.button('felt.moss', 'Play in Paw Mode', { type: 'playPaw' }, 'paw', 'keyboard or touch, no camera')),
+        h('div.choices', null, camera, this.button('felt.moss', 'Play in Paw Mode', { type: 'playPaw' }, 'paw', 'keyboard or touch, no camera'),
+          this.button('snow-entry', 'Snow Day', { type: 'snowday' }, 'clock', 'study timer with lofi')),
         nights,
         h('div.links', null,
           this.button('link', 'Guestbook', { type: 'guestbook' }, 'book'),
@@ -238,6 +245,10 @@ export class Ui implements UiPort {
       setVar(thread, '--p', m.progress.toFixed(2));
     };
     return root;
+  }
+
+  setStudy(model: StudyModel): void {
+    this.study?.update(model);
   }
 
   setLightsOut(model: LightsOutModel): void {
@@ -386,6 +397,11 @@ export class Ui implements UiPort {
           h('p', null, 'The graphics driver took a break. The inn usually comes back by itself. If not, reload the page.'),
           h('div.stack', null, first(this.button('felt.berry', 'Reload', { type: 'reload' }))),
         ];
+      case 'endStudy':
+        return [
+          head('Stop in the middle?'), h('p', null, 'This focus is not over yet. Its minutes still count, the round does not.'),
+          h('div.stack', null, first(this.button('felt.berry', 'Keep going', { type: 'studyKeep' }, 'play')), this.button('felt.honey', 'End the session', { type: 'studyEndNow' }, 'door')),
+        ];
       case 'fatal':
         return [
           head('The inn could not open'), h('p', null, dialog.detail),
@@ -415,7 +431,7 @@ export class Ui implements UiPort {
     const slot = h('div.erase');
     const ask = (): void => {
       const no = h('button.felt.honey', { onclick: () => idle(true) }, 'Keep it');
-      slot.replaceChildren(h('p', null, 'Tear out every page? Stars, keepsakes and skylines go for good.'),
+      slot.replaceChildren(h('p', null, 'Tear out every page? Stars, keepsakes, skylines and Snow Day times go for good.'),
         h('div.row', null, h('button.felt.berry', { onclick: () => { this.act({ type: 'erase' }); idle(true, true); } }, 'Erase it all'), no));
       no.focus();
     };
@@ -438,7 +454,11 @@ export class Ui implements UiPort {
 
   // ---------- permanent badge ----------
 
-  setSource(source: 'none' | 'camera' | 'paw', signal: SignalState): void {
+  setSource(source: 'none' | 'camera' | 'paw', signal: SignalState, light: { dim: boolean; gain: number }): void {
+    // The edge of the screen becomes a lamp for the player's face.
+    document.body.toggleAttribute('data-lamp', light.dim);
+    const gain = light.gain.toFixed(1);
+    if (gain !== this.gain) document.body.style.setProperty('--camera-gain', this.gain = gain);
     if (source !== this.source) {
       this.source = source;
       document.body.dataset['source'] = source;
@@ -466,6 +486,7 @@ export class Ui implements UiPort {
 
   setSettings(s: Settings): void {
     this.settings = s;
+    this.study?.setSettings(s);
     document.documentElement.toggleAttribute('data-still', s.reducedMotion);
   }
 

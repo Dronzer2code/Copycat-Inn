@@ -61,6 +61,15 @@ export class CameraRig {
     this.set(-3.1, 1.75, z, -3.1 + (wide - 1) * 1.2, 3.25, 0, 0);
   }
 
+  /** Low and close, in front of the garden. The study card takes the left of a wide window, or the bottom of a tall one. */
+  study(aspect: number): void {
+    const side = clamp((aspect - 1.15) / 0.45, 0, 1);
+    const across = mix(7.2, 10.9, side);
+    const d = Math.max(across / (2 * HALF * aspect), 11.6);
+    this.set(2.1, 2.5, 4.6 + d, 1.85, mix(0.4, 1.75, side), 1.5, 0);
+    this.shift(0.175 * side);
+  }
+
   snap(): void {
     this.started = false;
   }

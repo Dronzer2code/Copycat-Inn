@@ -1,8 +1,9 @@
 /** Small stand-ins for the other modules. Used by tests/app only. */
 import type {
-  AudioView, GameCommand, GameEvent, GameSim, GameSnapshot, GuestSnapshot, ScreenId, SignalEvent, SignalHub, SignalState, WorldView,
+  AudioView, GameCommand, GameEvent, GameSim, GameSnapshot, GuestSnapshot, ScreenId, SignalEvent, SignalHub, SignalState, StudyState,
+  WorldView,
 } from '../../src/shared/contracts.ts';
-import type { Dialog, NightModel, ScreenContext, SetupModel, UiPort } from '../../src/app/ports.ts';
+import type { Dialog, NightModel, ScreenContext, SetupModel, StudyModel, UiPort } from '../../src/app/ports.ts';
 
 export function signal(patch: Partial<SignalState> = {}): SignalState {
   return {
@@ -76,6 +77,8 @@ export class FakeView implements WorldView {
   setSettings(): void { /* fake */ }
   setSkyline(v: readonly number[]): void { this.skylines.push(v); }
   handle(e: readonly GameEvent[]): void { this.handled.push(...e); }
+  study: StudyState | null = null;
+  setStudy(s: StudyState): void { this.study = s; }
   render(_s: GameSnapshot | null): void { /* fake */ }
   pick(): ReturnType<WorldView['pick']> { return this.under; }
   anchor(): { x: number; y: number } | null { return { x: 10, y: 10 }; }
@@ -92,6 +95,9 @@ export class FakeAudio implements AudioView {
   setSettings(): void { /* fake */ }
   setScreen(): void { /* fake */ }
   handle(e: readonly GameEvent[]): void { this.handled.push(...e); }
+  study: StudyState | null = null;
+  bells: string[] = [];
+  setStudy(s: StudyState, bell?: string): void { this.study = s; if (bell) this.bells.push(bell); }
   update(): void { /* fake */ }
 }
 
@@ -109,6 +115,8 @@ export class FakeUi implements UiPort {
   setNight(m: NightModel): void { this.night = m; }
   setSetup(m: SetupModel): void { this.setup = m; }
   setLightsOut(): void { /* fake */ }
+  study: StudyModel | null = null;
+  setStudy(m: StudyModel): void { this.study = m; }
   setDialog(d: Dialog | null): void { this.dialog = d; }
   setSource(s: 'none' | 'camera' | 'paw'): void { this.source = s; }
   setSettings(): void { /* fake */ }

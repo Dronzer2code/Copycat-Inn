@@ -32,15 +32,28 @@ export type Intent =
   | { type: 'paw'; input: PawInput }
   | { type: 'pawBlink' }
   | { type: 'holdEyes'; on: boolean }
+  /** Snow Day. studyEnd asks first when a focus would be cut short; studyEndNow does not. */
+  | { type: 'snowday' }
+  | { type: 'studySet'; patch: Partial<StudySettings> }
+  | { type: 'studyStart' }
+  | { type: 'studyCarryOn' }
+  | { type: 'studyToggle' }
+  | { type: 'studySkip' }
+  | { type: 'studyEnd' }
+  | { type: 'studyEndNow' }
+  | { type: 'studyKeep' }
+  | { type: 'studyAgain' }
   | { type: 'reload' };
 
 export type PawInput = Partial<{ inhale: boolean; smile: boolean; eyesClosed: boolean; surprise: boolean }>;
 
 /**
  * Codes the contract does not have. denied: the camera prompt was refused. no-picture: an open camera never sent one.
+ * online: the copy on the web, which has no camera server.
+ * slow-camera: the camera delivers too few pictures a second, nearly always in dim light.
  * browser: this browser cannot hand over camera frames. unsupported: the SDK does not run on this computer.
  */
-export type FailureReason = CameraFailure | 'denied' | 'no-picture' | 'browser' | 'unsupported';
+export type FailureReason = CameraFailure | 'denied' | 'no-picture' | 'slow-camera' | 'browser' | 'unsupported' | 'online';
 
 export type Dialog =
   | { kind: 'pause' }
@@ -49,6 +62,7 @@ export type Dialog =
   | { kind: 'cameraOff'; away: boolean; then: 'night' | 'setup' | 'menu' }
   | { kind: 'failure'; reason: FailureReason }
   | { kind: 'fatal'; detail: string }
+  | { kind: 'endStudy' }
   | { kind: 'gpuLost' };
 
 export type SetupStep = 'starting' | 'find' | 'neutral' | 'smile' | 'breath' | 'done';
@@ -101,10 +115,41 @@ export interface LightsOutModel {
 export type BreathFrom = 'camera' | 'paw' | 'both';
 
 export interface NightRecord { stars: 1 | 2 | 3; keepsakes: GuestId[]; skyline: number[] }
+export interface StudySettings { focusMin: number; breakMin: number; rounds: number }
+export interface StudyRun {
+  phase: 'focus' | 'break';
+  round: number;
+  /** Wall clock end of the phase, or null while paused. */
+  endsAt: number | null;
+  /** Time left when the phase began or was last paused. */
+  leftMs: number;
+  pausedAt: number | null;
+  /** Focus phases that ran to their end. */
+  done: number;
+  focusedMs: number;
+}
+export interface StudySave { settings: StudySettings; today: { date: string; focuses: number }; run: StudyRun | null }
+export interface StudyModel {
+  /** offer: a session from before a reload can go on. done: the summary. */
+  view: 'ready' | 'offer' | 'running' | 'done';
+  settings: StudySettings;
+  phase: 'focus' | 'break';
+  round: number;
+  running: boolean;
+  /** Time left in this phase, such as 18:42. */
+  time: string;
+  /** The computer slept past the end of a phase, so the next one waits. */
+  welcomeBack: boolean;
+  finished: { rounds: number; minutes: number } | null;
+  /** Focus phases finished today. */
+  today: number;
+}
+
 export interface SaveData {
   version: 1;
   nights: Partial<Record<NightId, NightRecord>>;
   settings: Settings;
+  study: StudySave;
 }
 
 export interface ScreenContext {
@@ -116,9 +161,11 @@ export interface ScreenContext {
   health: { hasKey: boolean } | null;
   /** False in browsers that cannot hand over camera frames. */
   cameraSupported: boolean;
+  online: boolean;
   /** A night is waiting behind this screen. */
   nightWaits: boolean;
   breathFrom: BreathFrom;
+  study: StudyModel;
 }
 
 export type FeedbackTone = 'warm' | 'sleepy' | 'oops' | 'news';
@@ -128,9 +175,11 @@ export interface UiPort {
   setNight(model: NightModel): void;
   setSetup(model: SetupModel, stream: MediaStream | null): void;
   setLightsOut(model: LightsOutModel): void;
+  /** Also keeps the document title. Called once a second in a hidden tab. */
+  setStudy(model: StudyModel): void;
   setDialog(dialog: Dialog | null, ctx: ScreenContext): void;
   /** Permanent source badge: camera-on indicator, Paw Mode label, or nothing. */
-  setSource(source: 'none' | 'camera' | 'paw', signal: SignalState): void;
+  setSource(source: 'none' | 'camera' | 'paw', signal: SignalState, light: { dim: boolean; gain: number }): void;
   setSettings(s: Settings): void;
   feedback(text: string, tone: FeedbackTone, icon: Need | 'star' | 'zzz' | 'giggle' | 'door' | 'surprise'): void;
   announce(text: string): void;

@@ -1,10 +1,11 @@
 import type {
-  AudioView, GameEvent, GameSnapshot, GuestPhase, GuestId, ScreenId, Settings, SignalState,
+  AudioView, GameEvent, GameSnapshot, GuestPhase, GuestId, ScreenId, Settings, SignalState, StudyState,
 } from '../shared/contracts.ts';
 import { Ambience } from './ambience.ts';
 import { Effects } from './effects.ts';
 import { Mixer } from './mixer.ts';
 import { Lullaby, type Mode } from './music.ts';
+import { type Bell, kindOf, ring, StudyMusic } from './study.ts';
 
 interface Scene { mode: Mode; music: number; fire: number; wind: number }
 
@@ -17,7 +18,12 @@ const SCENES: Record<ScreenId, Scene> = {
   lightsOut: { mode: 'lightsOut', music: 0.5, fire: 0.45, wind: 0.35 },
   morning: { mode: 'morning', music: 0.8, fire: 0.25, wind: 0 },
   guestbook: { mode: 'evening', music: 0.65, fire: 0.65, wind: 0.4 },
+  // Outside in the snow. The lullaby rests, StudyMusic plays.
+  snowday: { mode: 'evening', music: 0, fire: 0, wind: 0.35 },
 };
+
+const NOT_STUDYING: StudyState = { phase: 'ready', running: false, progress: 0, remainingS: 0, round: 1 };
+const STUDY_TICK_MS = 100;
 
 /** Everything that sounds, on any AudioContext. createAudio() adds the page life cycle; tests render it offline. */
 export class SoundEngine {
@@ -34,6 +40,9 @@ export class SoundEngine {
   private darkness = 0;
   private yawning = false;
   private birdS = 2.5;
+  private studying = NOT_STUDYING;
+  /** Exists only on Snow Day. */
+  study: StudyMusic | null = null;
 
   constructor(ctx: BaseAudioContext, seed?: number) {
     this.mixer = new Mixer(ctx, seed);
@@ -53,6 +62,15 @@ export class SoundEngine {
     this.duck = 1;
     this.darkness = 0;
     this.mixer.buses.music.gain.setTargetAtTime(this.scene.music, this.mixer.now, 0.5);
+    this.study?.close();
+    this.study = screen === 'snowday' ? new StudyMusic(this.mixer, kindOf(this.studying)) : null;
+  }
+
+  setStudy(study: StudyState, bell?: Bell): void {
+    this.studying = study;
+    const waitS = bell ? ring(this.mixer, bell) : 0;
+    if (waitS > 0) this.study?.duck(waitS);
+    this.study?.play(kindOf(study), waitS);
   }
 
   handle(events: readonly GameEvent[]): void {
@@ -62,7 +80,8 @@ export class SoundEngine {
   update(snapshot: GameSnapshot | null, signal: SignalState, dtS: number): void {
     const guests = snapshot?.guests ?? [];
     const playing = this.screen === 'night' || this.screen === 'lightsOut';
-    this.music.update(guests.length > 0 ? guests.filter((g) => g.phase === 'asleep').length / guests.length : 0);
+    // On Snow Day the lullaby writes nothing.
+    if (!this.study) this.music.update(guests.length > 0 ? guests.filter((g) => g.phase === 'asleep').length / guests.length : 0);
     this.ambience.update(snapshot, signal, dtS);
 
     // While the player is out of sight the music steps into the next room.
@@ -115,13 +134,17 @@ class PageAudio implements AudioView {
   private engine: SoundEngine | null = null;
   private settings: Settings = { muted: false, volume: 0.8, reducedMotion: false };
   private screen: ScreenId = 'title';
+  private study = NOT_STUDYING;
   private sleepTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Runs only while Snow Day can be heard. */
+  private studyTimer: ReturnType<typeof setInterval> | undefined;
 
   async unlock(): Promise<void> {
     if (!this.ctx) {
       if (typeof AudioContext === 'undefined') return;
       this.ctx = new AudioContext({ latencyHint: 'interactive' });
       this.engine = new SoundEngine(this.ctx, (Math.random() * 1e9) | 0);
+      this.engine.setStudy(this.study);
       this.engine.setScreen(this.screen);
       document.addEventListener('visibilitychange', () => this.apply());
       // Some first gestures do not count as permission to play. The next one will.
@@ -140,8 +163,16 @@ class PageAudio implements AudioView {
   }
 
   setScreen(screen: ScreenId): void {
+    const crossing = (screen === 'snowday') !== (this.screen === 'snowday');
     this.screen = screen;
     this.engine?.setScreen(screen);
+    if (crossing) this.apply();
+  }
+
+  setStudy(study: StudyState, bell?: Bell): void {
+    this.study = study;
+    // A bell that cannot be heard now must not ring later.
+    this.engine?.setStudy(study, this.audible ? bell : undefined);
   }
 
   handle(events: readonly GameEvent[]): void {
@@ -158,7 +189,8 @@ class PageAudio implements AudioView {
   }
 
   private get level(): number {
-    if (this.settings.muted || document.hidden) return 0;
+    // People study in other tabs, so Snow Day plays on when this one is hidden.
+    if (this.settings.muted || (document.hidden && this.screen !== 'snowday')) return 0;
     const v = Math.min(1, Math.max(0, this.settings.volume || 0));
     return v * v; // Even steps on the slider sound even.
   }
@@ -167,8 +199,12 @@ class PageAudio implements AudioView {
     const { ctx, engine } = this;
     if (!ctx || !engine) return;
     clearTimeout(this.sleepTimer);
+    clearInterval(this.studyTimer);
     const level = this.level;
     engine.mixer.setVolume(level);
+    if (level > 0 && this.screen === 'snowday') {
+      this.studyTimer = setInterval(() => { if (this.audible) engine.study?.tick(); }, STUDY_TICK_MS);
+    }
     if (level > 0) void ctx.resume().catch(() => { /* waits for the next gesture */ });
     // Fade first, then stop the audio thread completely.
     else this.sleepTimer = setTimeout(() => void ctx.suspend().catch(() => { /* already closed */ }), 300);

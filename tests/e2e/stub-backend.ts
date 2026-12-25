@@ -62,6 +62,8 @@ export async function startStub(target: string): Promise<StubBackend> {
       }
       const { type } = JSON.parse(data.toString()) as { type: string };
       if (type === 'stop') return say({ type: 'status', status: 'off' });
+      // Like the real server: the page also sends notes about its camera, which start nothing.
+      if (type !== 'start') return;
       stub.sessions++;
       say({ type: 'status', status: 'starting' });
       setTimeout(() => {

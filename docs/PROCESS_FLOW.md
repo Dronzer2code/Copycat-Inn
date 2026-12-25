@@ -63,6 +63,15 @@ Exact numbers live in `src/sim/tuning.ts`; this section states intent.
 - Lights Out completes without closed eyes after 5 s if eyes were never read, or 14 s if they were, plus a 6 s fill.
 - Stars: one is guaranteed; one for 2, 2 and 3 guests (Nights 1, 2, 3) falling asleep next to a sleeper; one for at most 1, 1 and 2 stray giggles.
 
+## SNOW DAY
+
+- Study timer, opened from the title, always unlocked. No camera, no Paw Mode, no consent. The guests cannot be controlled; they only act as if they see the player.
+- `ready` (set focus 5-90, break 1-30, rounds 1-8) -> `focus` -> `break` -> next `focus` -> summary after the last focus. Phases change by themselves.
+- The app owns the time (`src/app/study.ts`), from the wall clock. More than 90 s late counts as sleep: only the current phase ends, then it waits with "Welcome back".
+- Time and music MUST go on in a hidden tab. Every other screen pauses there.
+- `src/render/snowPlay.ts` chooses what the guests do. During focus they build, during breaks they chase; every phase change makes all of them greet the player.
+- The big clock is a kitchen timer: one turn is 60 minutes. Each focus round builds one snowman, four fit. The timer sets how far it may be; it grows when a guest has dug up snow, carried it over and pressed it on. Face, arms, scarf and hat are fetched from the sled. Short rounds mean bigger chunks and more comic accidents (a guest trips and ends up under its own chunk), never faster feet. The guests MUST finish the snowman themselves before the bell at every round length; `tests/render/snowBuild.test.ts` simulates this. Only after a hidden tab or a skip does the rest appear by itself.
+
 ## SIGNAL LIFECYCLE
 
 ```text

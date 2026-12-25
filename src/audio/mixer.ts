@@ -10,6 +10,8 @@ export const midi = (note: number): number => 440 * 2 ** ((note - 69) / 12);
 
 export interface NoteOptions {
   bus?: Bus;
+  /** Goes here instead of to a bus. */
+  to?: AudioNode;
   pan?: number;
   /** 0..1, how much goes to the room reverb. */
   wet?: number;
@@ -32,6 +34,8 @@ export class Mixer {
   readonly buses: Record<Bus, GainNode>;
   readonly musicTone: BiquadFilterNode;
   private readonly wetIn: GainNode;
+  /** Everything meets here, before the glue and the limiter. */
+  readonly input: AudioNode;
   private readonly volume: GainNode;
   private readonly waves = new Map<string, PeriodicWave>();
 
@@ -53,6 +57,7 @@ export class Mixer {
     squeeze.attack.value = 0.006;
     squeeze.release.value = 0.25;
     squeeze.connect(limit);
+    this.input = squeeze;
 
     this.wetIn = this.gain(1);
     const room = ctx.createConvolver();
@@ -99,8 +104,11 @@ export class Mixer {
     return this.voices < MAX_VOICES - (optional ? RESERVED : 0);
   }
 
-  /** Joins the end of a voice to its bus, and frees every node once the last source has stopped. */
-  voice(sources: readonly AudioScheduledSourceNode[], chain: readonly AudioNode[], out: AudioNode, o: NoteOptions): void {
+  /**
+   * Joins the end of a voice to its bus, and frees every node once the last source has stopped.
+   * The returned function frees them at once, for a voice that is not wanted any more.
+   */
+  voice(sources: readonly AudioScheduledSourceNode[], chain: readonly AudioNode[], out: AudioNode, o: NoteOptions): () => void {
     const owned: AudioNode[] = [...sources, ...chain];
     let tail = out;
     if (o.pan) {
@@ -110,7 +118,7 @@ export class Mixer {
       owned.push(p);
       tail = p;
     }
-    tail.connect(this.buses[o.bus ?? 'sfx']);
+    tail.connect(o.to ?? this.buses[o.bus ?? 'sfx']);
     if (o.wet) {
       const send = this.gain(o.wet);
       tail.connect(send).connect(this.wetIn);
@@ -119,14 +127,16 @@ export class Mixer {
     this.voices++;
     this.nodes += owned.length;
     let left = sources.length;
-    for (const s of sources) {
-      s.onended = () => {
-        if (--left > 0) return;
-        for (const n of owned) n.disconnect();
-        this.voices--;
-        this.nodes -= owned.length;
-      };
-    }
+    let freed = false;
+    const free = (): void => {
+      if (freed) return;
+      freed = true;
+      for (const n of owned) n.disconnect();
+      this.voices--;
+      this.nodes -= owned.length;
+    };
+    for (const s of sources) s.onended = () => { if (--left === 0) free(); };
+    return free;
   }
 
   private makeNoise(seconds: number): AudioBuffer {
@@ -137,7 +147,7 @@ export class Mixer {
   }
 
   /** A small wooden room: short, dark and slightly different in each ear. */
-  private makeRoom(seconds: number): AudioBuffer {
+  makeRoom(seconds: number): AudioBuffer {
     const rate = this.ctx.sampleRate;
     const length = Math.floor(seconds * rate);
     const buffer = this.ctx.createBuffer(2, length, rate);
